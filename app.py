@@ -58,6 +58,14 @@ for k, v in [("cfg_h", 5), ("cfg_seuil", 62), ("cfg_atr", 1.5), ("cfg_sl", 2.0),
     if k not in st.session_state:
         st.session_state[k] = v
 
+if "pending_cfg" in st.session_state and st.session_state["pending_cfg"] is not None:
+    p = st.session_state.pop("pending_cfg")
+    st.session_state["cfg_h"] = int(p["horizon"])
+    st.session_state["cfg_seuil"] = int(round(p["seuil"] * 100))
+    st.session_state["cfg_atr"] = float(p["mult_atr"])
+    st.session_state["cfg_sl"] = float(p["mult_sl"])
+    st.session_state["cfg_tp"] = float(p["mult_tp"])
+
 default_fmp = st.secrets.get("API_FMP", "") if hasattr(st, "secrets") else ""
 default_gemini = st.secrets.get("API_GEMINI", "") if hasattr(st, "secrets") else ""
 
@@ -142,17 +150,13 @@ with tab1:
                 _, _, _, top3_liste, df_log = auto_optimiser_ia(df_raw, cle_actif, api_fmp, options=options_ia, max_essais=10, frais_pct=frais_pct)
                 st.session_state["df_log_opt"] = df_log
             if top3_liste:
-                best = top3_liste[0]
-                st.session_state.cfg_h, st.session_state.cfg_seuil = best["horizon"], int(best["seuil"] * 100)
-                st.session_state.cfg_atr, st.session_state.cfg_sl, st.session_state.cfg_tp = best["mult_atr"], best["mult_sl"], best["mult_tp"]
+                st.session_state["pending_cfg"] = top3_liste[0]
                 st.rerun()
     with c_opt2:
         if top3_liste:
             choix_top = st.selectbox("🏆 Top 3 Réglages Mémorisés :", range(len(top3_liste)), format_func=lambda i: f"#{i+1} : {top3_liste[i]['label']}")
             if st.button("📥 Appliquer ce réglage Top 3"):
-                sel = top3_liste[choix_top]
-                st.session_state.cfg_h, st.session_state.cfg_seuil = sel["horizon"], int(sel["seuil"] * 100)
-                st.session_state.cfg_atr, st.session_state.cfg_sl, st.session_state.cfg_tp = sel["mult_atr"], sel["mult_sl"], sel["mult_tp"]
+                st.session_state["pending_cfg"] = top3_liste[choix_top]
                 st.rerun()
     with c_opt3:
         if st.button("💾 Enregistrer mes réglages manuels"):
