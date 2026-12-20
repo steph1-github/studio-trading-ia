@@ -11,8 +11,10 @@ CACHE_DIR = "cache_donnees"
 JOURNAL_FILE = "historique_alertes.csv"
 os.makedirs(CACHE_DIR, exist_ok=True)
 
+
 def date_paris():
   return datetime.now(ZoneInfo("Europe/Paris")).strftime("%Y-%m-%d")
+
 
 def charger_avec_cache(symbol, api_fmp=""):
   fichier_cache = os.path.join(
@@ -63,6 +65,7 @@ def charger_avec_cache(symbol, api_fmp=""):
 
   return None
 
+
 def calculer_triple_barrier(df, horizon, mult_tp=3.0, mult_sl=2.0):
   targets = np.zeros(len(df))
   closes, highs, lows, atrs = (
@@ -86,6 +89,7 @@ def calculer_triple_barrier(df, horizon, mult_tp=3.0, mult_sl=2.0):
         break
   return targets
 
+
 def executer_pipeline_ia(
     df_raw, api_fmp="", horizon=5, seuil=0.62, options=None
 ):
@@ -100,7 +104,6 @@ def executer_pipeline_ia(
     }
 
   df = df_raw.copy()
-  # Moyennes mobiles 2j / 12j et 20j / 50j
   df["EMA_2"] = ta.ema(df["close"], length=2)
   df["EMA_12"] = ta.ema(df["close"], length=12)
   df["EMA_20"] = ta.ema(df["close"], length=20)
@@ -108,13 +111,14 @@ def executer_pipeline_ia(
   df["RSI"] = ta.rsi(df["close"], length=14)
   df["ATR"] = ta.atr(df["high"], df["low"], df["close"], length=14)
 
-  # Détection des croisements 2j / 12j
   df["MM2_SUP_MM12"] = (df["EMA_2"] > df["EMA_12"]).astype(int)
   df["CROISEMENT_HAUSSIER_2_12"] = (
-      (df["EMA_2"] > df["EMA_12"]) & (df["EMA_2"].shift(1) <= df["EMA_12"].shift(1))
+      (df["EMA_2"] > df["EMA_12"])
+      & (df["EMA_2"].shift(1) <= df["EMA_12"].shift(1))
   ).astype(int)
   df["CROISEMENT_BAISSIER_2_12"] = (
-      (df["EMA_2"] < df["EMA_12"]) & (df["EMA_2"].shift(1) >= df["EMA_12"].shift(1))
+      (df["EMA_2"] < df["EMA_12"])
+      & (df["EMA_2"].shift(1) >= df["EMA_12"].shift(1))
   ).astype(int)
 
   macd = ta.macd(df["close"])
@@ -139,7 +143,6 @@ def executer_pipeline_ia(
       "VOL_RATIO",
   ]
 
-  # Détecteur Squeeze / Breakout (Bollinger)
   bb = ta.bbands(df["close"], length=20, std=2.0)
   if bb is not None and bb.shape[1] >= 4:
     df["BB_WIDTH"] = bb.iloc[:, 3].fillna(0)
@@ -153,7 +156,6 @@ def executer_pipeline_ia(
   if options.get("SQUEEZE_BOLLINGER"):
     features.append("BB_WIDTH")
 
-  # Filtre & Force Relative CAC 40 (^FCHI)
   cac_haussier = True
   if options.get("FILTRE_CAC40"):
     df_cac = charger_avec_cache("^FCHI", api_fmp)
@@ -199,7 +201,6 @@ def executer_pipeline_ia(
     df["position_simulee"] = 0
     return df, 0.0, cac_haussier
 
-  # Validation Walk-Forward
   n = len(df_clean)
   start_train = int(n * 0.5)
   step = max(15, int((n - start_train) / 4))
@@ -237,7 +238,6 @@ def executer_pipeline_ia(
 
   use_2_12 = options.get("CROISEMENT_2_12", True)
 
-  # --- LOGIQUE DES SIGNAUX AVEC FILTRE MOYENNES 2j / 12j ---
   if options.get("MODE_PEA", True):
     en_position = False
     jours_en_pos = 0
@@ -279,7 +279,6 @@ def executer_pipeline_ia(
             if options.get("SQUEEZE_BOLLINGER")
             else False
         )
-        # Vente / sortie si MM2 passe sous MM12, ou SL/TP touché, ou horizon écoulé
         if (
             mm2_croise_baisse
             or bas <= prix_stop
@@ -306,7 +305,6 @@ def executer_pipeline_ia(
     df.loc[cond_vente, "signal"] = -1
     df["position_simulee"] = df["signal"].replace(0, np.nan).ffill().fillna(0)
 
-  # Bloque la probabilité d'achat du jour si les filtres actifs ne sont pas validés
   if options.get("FILTRE_CAC40") and not cac_haussier:
     proba_actuelle = min(proba_actuelle, 0.49)
   if use_2_12 and df["MM2_SUP_MM12"].iloc[-1] == 0:
@@ -314,7 +312,22 @@ def executer_pipeline_ia(
 
   return df, proba_actuelle, cac_haussier
 
+
 def mettre_a_jour_journal(api_fmp="", nouvelles_alertes=None):
   cols = [
       "Date",
       "Ticker",
+      "Prix_Entree",
+      "SL",
+      "TP",
+      "Proba_IA",
+      "Statut",
+      "Rendement_Pct",
+  ]
+  df_j = (
+      pd.read_csv(JOURNAL_FILE)
+      if os.path.exists(JOURNAL_FILE)
+      else pd.DataFrame(columns=cols)
+  )
+
+  for idx, row in df_j[df_j["Statut"] == "EN COURS"].iterrows():
