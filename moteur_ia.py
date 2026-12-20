@@ -14,27 +14,49 @@ os.makedirs(CACHE_DIR, exist_ok=True)
 def date_paris():
     return datetime.now(ZoneInfo("Europe/Paris")).strftime("%Y-%m-%d")
 
-def charger_avec_cache(symbol, api_fmp=""):
-    fichier_cache = os.path.join(CACHE_DIR, f"{symbol.replace('^', 'IND_')}_5y.parquet")
+def charger_avec_cache(symbol, api_fmp="", intervalle="1d"):
+    config_tf = {
+        "15m": ("60d", "15m"),
+        "1h": ("730d", "1h"),
+        "4h": ("730d", "1h"),
+        "1d": ("5y", "1d"),
+        "1wk": ("5y", "1wk"),
+        "1mo": ("10y", "1mo"),
+    }
+    range_yf, interv_yf = config_tf.get(intervalle, ("5y", "1d"))
+    fichier_cache = os.path.join(CACHE_DIR, f"{symbol.replace('^', 'IND_')}_{intervalle}.parquet")
     aujourdhui = date_paris()
-    if os.path.exists(fichier_cache):
+
+    if os.path.exists(fichier_cache) and intervalle in ["1d", "1wk", "1mo"]:
         df_cache = pd.read_parquet(fichier_cache)
         if len(df_cache) > 0 and str(df_cache["time"].iloc[-1])[:10] == aujourdhui:
             return df_cache
+
     domaine = "query1.finance" + ".yahoo.com"
     url = f"https://{domaine}/v8/finance/chart/{symbol}"
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
     try:
-        resp = requests.get(url, params={"range": "5y", "interval": "1d"}, headers=headers, timeout=15).json()
+        resp = requests.get(url, params={"range": range_yf, "interval": interv_yf}, headers=headers, timeout=15).json()
         result = resp["chart"]["result"][0]
         timestamps = result["timestamp"]
         quote = result["indicators"]["quote"][0]
+        dt_paris = pd.to_datetime(timestamps, unit="s", utc=True).tz_convert("Europe/Paris")
+        fmt_date = "%Y-%m-%d %H:%M" if intervalle in ["15m", "1h", "4h"] else "%Y-%m-%d"
+
         df = pd.DataFrame({
-            "time": pd.to_datetime(timestamps, unit="s").strftime("%Y-%m-%d"),
+            "dt": dt_paris,
+            "time": dt_paris.strftime(fmt_date),
             "open": quote["open"], "high": quote["high"],
             "low": quote["low"], "close": quote["close"], "volume": quote["volume"]
-        })
-        df = df.dropna(subset=["close"]).drop_duplicates(subset=["time"]).reset_index(drop=True)
+        }).dropna(subset=["close"])
+
+        if intervalle == "4h" and len(df) > 0:
+            df = df.set_index("dt").resample("4h").agg({
+                "open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"
+            }).dropna(subset=["close"]).reset_index()
+            df["time"] = df["dt"].dt.strftime("%Y-%m-%d %H:%M")
+
+        df = df.drop(columns=["dt"], errors="ignore").drop_duplicates(subset=["time"]).reset_index(drop=True)
         if len(df) > 0:
             df.to_parquet(fichier_cache, index=False)
             return df
@@ -150,6 +172,7 @@ def calculer_ml_rsi_zeiierman(df, rsi_base=14, memory_depth=500, k_neighbors=8, 
     df["ML_RSI_SIG"] = df["ML_RSI"].rolling(14, min_periods=1).mean()
     df["ML_CONF"] = ml_conf
     df["ML_BIAS"] = ml_bias
+
     ema_f = ta.ema(close, length=12)
     ema_s = ta.ema(close, length=50)
     chop_now = ((ema_f - ema_s).abs() / atr_val.replace(0, np.nan)) < 0.5
@@ -178,7 +201,6 @@ def calculer_ml_rsi_zeiierman(df, rsi_base=14, memory_depth=500, k_neighbors=8, 
     df["ML_LONG"] = ((df["ML_BIAS"] == 1) & (df["ML_CONF"] >= 50) & (df["ML_ST_DIR"] == 1) & (~chop_now) & vol_healthy).astype(int)
     df["ML_SHORT"] = ((df["ML_BIAS"] == -1) & (df["ML_CONF"] >= 50) & (df["ML_ST_DIR"] == -1) & (~chop_now) & vol_healthy).astype(int)
     return df
-
 def calculer_triple_barrier(df, horizon, mult_tp=3.0, mult_sl=2.0):
     targets = np.zeros(len(df))
     closes, highs, lows, atrs = df["close"].values, df["high"].values, df["low"].values, df["ATR"].values
@@ -194,6 +216,7 @@ def calculer_triple_barrier(df, horizon, mult_tp=3.0, mult_sl=2.0):
                 targets[i] = 1
                 break
     return targets
+
 def executer_pipeline_ia(df_raw, api_fmp="", horizon=5, seuil=0.62, options=None):
     if options is None:
         options = {"TRIPLE_BARRIER": True, "FILTRE_CAC40": True, "META_LABELING": False, "MODE_PEA": True, "SQUEEZE_BOLLINGER": True, "CROISEMENT_2_12": True, "SWING_PIVOTS": True, "SENSIBILITE_SWING": 5, "USE_ML_RSI": True}
