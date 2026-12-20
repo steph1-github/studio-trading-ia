@@ -7,7 +7,9 @@ from streamlit_lightweight_charts import renderLightweightCharts
 
 st.set_page_config(layout="wide", page_title="Studio Trading IA Modulaire")
 st.markdown(
-    "<style>.stApp { background-color: #131722; color: #d1d4dc; }</style>",
+    "<style>.stApp { background-color: #131722; color: #ffffff; }"
+    " [data-testid='stMetricValue'] { color: #ffffff !important; }"
+    " [data-testid='stMetricLabel'] { color: #9ca3af !important; }</style>",
     unsafe_allow_html=True,
 )
 
