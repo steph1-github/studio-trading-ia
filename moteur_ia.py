@@ -64,7 +64,10 @@ def calculer_triple_barrier(df, horizon, mult_tp=3.0, mult_sl=2.0):
 
 def executer_pipeline_ia(df_raw, api_fmp="", horizon=5, seuil=0.62, options=None):
     if options is None:
-        options = {"TRIPLE_BARRIER": True, "FILTRE_CAC40": True, "META_LABELING": False, "MODE_PEA": True, "SQUEEZE_BOLLINGER": True, "CROISEMENT_2_12": True}
+        options = {
+            "TRIPLE_BARRIER": True, "FILTRE_CAC40": True, "META_LABELING": False,
+            "MODE_PEA": True, "SQUEEZE_BOLLINGER": True, "CROISEMENT_2_12": True, "SWING_PIVOTS": True
+        }
     df = df_raw.copy()
     df["EMA_2"] = ta.ema(df["close"], length=2)
     df["EMA_12"] = ta.ema(df["close"], length=12)
@@ -72,8 +75,11 @@ def executer_pipeline_ia(df_raw, api_fmp="", horizon=5, seuil=0.62, options=None
     df["EMA_50"] = ta.ema(df["close"], length=50)
     df["RSI"] = ta.rsi(df["close"], length=14)
     df["ATR"] = ta.atr(df["high"], df["low"], df["close"], length=14)
+
     df["MM2_SUP_MM12"] = (df["EMA_2"] > df["EMA_12"]).astype(int)
+    df["CROISEMENT_HAUSSIER_2_12"] = ((df["EMA_2"] > df["EMA_12"]) & (df["EMA_2"].shift(1) <= df["EMA_12"].shift(1))).astype(int)
     df["CROISEMENT_BAISSIER_2_12"] = ((df["EMA_2"] < df["EMA_12"]) & (df["EMA_2"].shift(1) >= df["EMA_12"].shift(1))).astype(int)
+
     macd = ta.macd(df["close"])
     df["MACD_HIST"] = macd.iloc[:, 1] if macd is not None else 0.0
     df["DIST_EMA20"] = (df["close"] - df["EMA_20"]) / df["EMA_20"].replace(0, np.nan)
@@ -81,6 +87,15 @@ def executer_pipeline_ia(df_raw, api_fmp="", horizon=5, seuil=0.62, options=None
     df["MOMENTUM"] = df["close"].pct_change(5)
     vol_mean = df["volume"].rolling(20).mean().replace(0, np.nan)
     df["VOL_RATIO"] = (df["volume"] / vol_mean).fillna(1.0)
+
+    min_15 = df["low"].rolling(15).min()
+    max_15 = df["high"].rolling(15).max()
+    creux_recent = (df["low"].rolling(4).min() <= min_15 * 1.01) & (df["RSI"].rolling(4).min() < 42)
+    sommet_recent = (df["high"].rolling(4).max() >= max_15 * 0.99) & (df["RSI"].rolling(4).max() > 62)
+
+    df["SWING_BUY"] = (creux_recent & (df["CROISEMENT_HAUSSIER_2_12"] == 1)).astype(int)
+    df["SWING_SELL"] = (sommet_recent & (df["CROISEMENT_BAISSIER_2_12"] == 1)).astype(int)
+
     features = ["RSI", "MACD_HIST", "DIST_EMA20", "ECART_2_12", "MOMENTUM", "VOL_RATIO"]
     bb = ta.bbands(df["close"], length=20, std=2.0)
     if bb is not None and bb.shape[1] >= 4:
@@ -91,6 +106,7 @@ def executer_pipeline_ia(df_raw, api_fmp="", horizon=5, seuil=0.62, options=None
         df["EN_SQUEEZE"] = 0
     if options.get("SQUEEZE_BOLLINGER"):
         features.append("BB_WIDTH")
+
     cac_haussier = True
     if options.get("FILTRE_CAC40"):
         df_cac = charger_avec_cache("^FCHI", api_fmp)
@@ -104,23 +120,27 @@ def executer_pipeline_ia(df_raw, api_fmp="", horizon=5, seuil=0.62, options=None
             df["FORCE_REL_CAC"] = df["MOMENTUM"] - df["CAC_MOM"]
             features.append("FORCE_REL_CAC")
             cac_haussier = bool(df["CAC_REGIME"].iloc[-1] == 1)
+
     if options.get("TRIPLE_BARRIER"):
         df["target"] = calculer_triple_barrier(df, horizon)
         df.iloc[-horizon:, df.columns.get_loc("target")] = np.nan
     else:
         df["futur_ret"] = df["close"].shift(-horizon) / df["close"] - 1
         df["target"] = np.where(df["futur_ret"].isna(), np.nan, (df["futur_ret"] > 0.005).astype(int))
+
     if options.get("META_LABELING"):
         df["signal_primaire"] = ((df["close"] > df["EMA_20"]) & (df["RSI"] < 70)).astype(int)
         features.append("signal_primaire")
     else:
         df["signal_primaire"] = 1
+
     df_clean = df.dropna(subset=features + ["target"]).copy()
     if len(df_clean) < 80 or df_clean["target"].nunique() < 2:
         df["proba_ia"] = np.nan
         df["signal"] = 0
         df["position_simulee"] = 0
         return df, 0.0, cac_haussier
+
     n = len(df_clean)
     start_train = int(n * 0.5)
     step = max(15, int((n - start_train) / 4))
@@ -133,14 +153,17 @@ def executer_pipeline_ia(df_raw, api_fmp="", horizon=5, seuil=0.62, options=None
         m = XGBClassifier(n_estimators=100, max_depth=3, learning_rate=0.05, random_state=42, eval_metric="logloss")
         m.fit(train_s[features], train_s["target"])
         probas_wf.loc[test_s.index] = m.predict_proba(test_s[features])[:, 1]
+
     model_final = XGBClassifier(n_estimators=100, max_depth=3, learning_rate=0.05, random_state=42, eval_metric="logloss")
     model_final.fit(df_clean[features], df_clean["target"])
     derniere = df.dropna(subset=features).iloc[[-1]]
     proba_actuelle = float(model_final.predict_proba(derniere[features])[0, 1])
+
     df["proba_ia"] = probas_wf
     df["signal"] = 0
     df["position_simulee"] = 0
     use_2_12 = options.get("CROISEMENT_2_12", True)
+
     if options.get("MODE_PEA", True):
         en_position = False
         jours_en_pos = 0
@@ -187,17 +210,44 @@ def executer_pipeline_ia(df_raw, api_fmp="", horizon=5, seuil=0.62, options=None
         df.loc[cond_achat, "signal"] = 1
         df.loc[cond_vente, "signal"] = -1
         df["position_simulee"] = df["signal"].replace(0, np.nan).ffill().fillna(0)
+
     if options.get("FILTRE_CAC40") and not cac_haussier:
         proba_actuelle = min(proba_actuelle, 0.49)
     if use_2_12 and df["MM2_SUP_MM12"].iloc[-1] == 0:
-        proba_actuelle = min(proba_actuelle, 0.49)
-    return df, proba_actuelle, cac_haussier
-
+proba_actuelle = min(proba_actuelle, 0.49)
+return df, proba_actuelle, cac_haussier
 def mettre_a_jour_journal(api_fmp="", nouvelles_alertes=None):
-    cols = ["Date", "Ticker", "Prix_Entree", "SL", "TP", "Proba_IA", "Statut", "Rendement_Pct"]
-    df_j = pd.read_csv(JOURNAL_FILE) if os.path.exists(JOURNAL_FILE) else pd.DataFrame(columns=cols)
-    for idx, row in df_j[df_j["Statut"] == "EN COURS"].iterrows():
-        df_hist = charger_avec_cache(row["Ticker"], api_fmp)
-        if df_hist is None:
-            continue
-        apres = df_hist[df_hist["time"] > str(row["Date"])]
+cols = ["Date", "Ticker", "Prix_Entree", "SL", "TP", "Proba_IA", "Statut", "Rendement_Pct"]
+df_j = pd.read_csv(JOURNAL_FILE) if os.path.exists(JOURNAL_FILE) else pd.DataFrame(columns=cols)
+for idx, row in df_j[df_j["Statut"] == "EN COURS"].iterrows():
+df_hist = charger_avec_cache(row["Ticker"], api_fmp)
+if df_hist is None:
+continue
+apres = df_hist[df_hist["time"] > str(row["Date"])]
+for _, bougie in apres.iterrows():
+if bougie["low"] <= row["SL"]:
+df_j.at[idx, "Statut"] = "PERDU (SL)"
+df_j.at[idx, "Rendement_Pct"] = round((row["SL"] / row["Prix_Entree"] - 1) * 100, 2)
+break
+elif bougie["high"] >= row["TP"]:
+df_j.at[idx, "Statut"] = "GAGNE (TP)"
+df_j.at[idx, "Rendement_Pct"] = round((row["TP"] / row["Prix_Entree"] - 1) * 100, 2)
+break
+aujourdhui = date_paris()
+if nouvelles_alertes:
+for alerte in nouvelles_alertes:
+deja_present = ((df_j["Date"] == aujourdhui) & (df_j["Ticker"] == alerte["Ticker"])).any()
+if not deja_present:
+nouvelle_ligne = pd.DataFrame([{
+"Date": aujourdhui,
+"Ticker": alerte["Ticker"],
+"Prix_Entree": round(alerte["Prix"], 2),
+"SL": round(alerte["SL"], 2),
+"TP": round(alerte["TP"], 2),
+"Proba_IA": round(alerte["Proba"] * 100, 1),
+"Statut": "EN COURS",
+"Rendement_Pct": 0.0,
+}])
+df_j = pd.concat([df_j, nouvelle_ligne], ignore_index=True)
+df_j.to_csv(JOURNAL_FILE, index=False)
+return df_j
