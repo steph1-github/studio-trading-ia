@@ -16,7 +16,6 @@ st.markdown(
     " textarea, input, select { color: #111827 !important; }</style>",
     unsafe_allow_html=True,
 )
-
 NOMS_SBF120 = {
     "AC.PA": "Accor", "ACA.PA": "Credit Agricole", "AF.PA": "Air France-KLM", "AI.PA": "Air Liquide",
     "AIR.PA": "Airbus", "ALD.PA": "Ayvens", "ALO.PA": "Alstom", "AM.PA": "Dassault Aviation",
@@ -68,6 +67,9 @@ if "pending_cfg" in st.session_state and st.session_state["pending_cfg"] is not 
     st.session_state["cfg_ema_f"] = int(p.get("ema_f", 2))
     st.session_state["cfg_ema_s"] = int(p.get("ema_s", 12))
     st.session_state["cfg_depth"] = int(p.get("max_depth", 3))
+
+if "pending_ticker" in st.session_state and st.session_state["pending_ticker"] is not None:
+    st.session_state["ticker_actif"] = st.session_state.pop("pending_ticker")
 
 default_fmp = st.secrets.get("API_FMP", "") if hasattr(st, "secrets") else ""
 default_gemini = st.secrets.get("API_GEMINI", "") if hasattr(st, "secrets") else ""
@@ -163,8 +165,8 @@ with tab1:
     top3_liste = charger_top3(cle_actif)
     c_opt1, c_opt2, c_opt3 = st.columns([2, 2, 2])
     with c_opt1:
-        if st.button("🧠 Auto-Optimiser IA v2 (2 Passes & Top 3)"):
-            with st.spinner("Exploration large + Raffinement fin (Score Anti-Chance)..."):
+        if st.button("🧠 Auto-Optimiser IA v3 (2 Passes & Top 3)"):
+            with st.spinner("Exploration large + Raffinement fin (XGBoost + Random Forest)..."):
                 _, _, _, top3_liste, df_log = auto_optimiser_ia(df_raw, cle_actif, api_fmp, options=options_ia, frais_pct=frais_pct)
                 st.session_state["df_log_opt"] = df_log
             if top3_liste:
@@ -192,7 +194,7 @@ with tab1:
             st.success("✅ Tes réglages manuels ont été enregistrés dans le Top 3 !")
 
     if "df_log_opt" in st.session_state and not st.session_state["df_log_opt"].empty:
-        with st.expander("📋 Journal d'auto-amélioration v2 (Exploration & Raffinement)", expanded=False):
+        with st.expander("📋 Journal d'auto-amélioration v3 (Exploration & Raffinement)", expanded=False):
             st.dataframe(st.session_state["df_log_opt"], use_container_width=True)
 
     df, proba_actuelle, cac_haussier = executer_pipeline_ia(df_raw, api_fmp, horizon, seuil_confiance, options_ia)
@@ -290,6 +292,14 @@ with tab1:
     else:
         st.info("ℹ️ Aucun objectif de cours analyste publié pour ce titre.")
 
+    importances = df.attrs.get("importances", {})
+    if importances:
+        with st.expander("🧠 Cerveau IA : Importance des indicateurs dans la décision", expanded=False):
+            df_imp = pd.DataFrame({"Indicateur": list(importances.keys()), "Poids (%)": [round(v * 100, 1) for v in importances.values()]}).sort_values("Poids (%)", ascending=True)
+            fig_imp = go.Figure(go.Bar(x=df_imp["Poids (%)"], y=df_imp["Indicateur"], orientation="h", marker_color="#38bdf8"))
+            fig_imp.update_layout(template="plotly_dark", paper_bgcolor="#131722", plot_bgcolor="#131722", font=dict(color="#ffffff", size=11), height=320, margin=dict(l=10, r=10, t=20, b=20))
+            st.plotly_chart(fig_imp, use_container_width=True)
+
     if api_gemini:
         q_user = st.chat_input(f"Interroge Mini-WarrenAI sur {nom_complet}...")
         if q_user or st.session_state.auto_warren:
@@ -305,7 +315,12 @@ with tab1:
                     except Exception as e:
                         st.error(f"Détail Gemini : {e}")
 with tab2:
-    mode_scan = st.radio("Périmètre du scan :", ["Top 20 CAC 40 (Rapide ~10s)", "Tout le SBF 120 (~45s)", "Liste personnalisée"], horizontal=True)
+    col_m1, col_m2 = st.columns([2, 1])
+    with col_m1:
+        mode_scan = st.radio("Périmètre du scan :", ["Top 20 CAC 40 (Rapide ~10s)", "Tout le SBF 120 (~45s)", "Liste personnalisée"], horizontal=True)
+    with col_m2:
+        seuil_pre_alerte = st.slider("Seuil Pré-Alerte Radar (%) :", 40, 65, 48) / 100.0
+
     if mode_scan == "Top 20 CAC 40 (Rapide ~10s)":
         tickers_scan = ["MC.PA", "TTE.PA", "AIR.PA", "SAN.PA", "OR.PA", "BNP.PA", "SU.PA", "AI.PA", "SAF.PA", "DG.PA", "CS.PA", "CAP.PA", "RMS.PA", "KER.PA", "ENGI.PA", "ACA.PA", "GLE.PA", "SGO.PA", "VIE.PA", "VK.PA"]
     elif mode_scan == "Tout le SBF 120 (~45s)":
@@ -355,13 +370,15 @@ with tab2:
                     "EMA": "🟢" if d["EMA_2"] > d["EMA_12"] else "🔴",
                     "SL": round(sl_t, 2), "TP": round(tp_t, 2)
                 })
-                if p_h >= s_t:
+                if p_h >= seuil_pre_alerte:
                     nb_act_t = int((capital * (risque_pct / 100.0)) // max(0.01, sl_m * d["ATR"]))
+                    type_sig = "FIRME" if p_h >= s_t else "PRE-ALERTE"
                     propositions_radar.append({
-                        "Ticker": t, "Entreprise": NOMS_SBF120.get(t, t), "Proba": p_h,
+                        "Ticker": t, "Entreprise": NOMS_SBF120.get(t, t), "Proba": p_h, "Type": type_sig,
                         "Cours": d["close"], "SL": sl_t, "TP": tp_t, "RR": round(tp_m / max(0.1, sl_m), 2),
                         "Actions": nb_act_t, "Source": source_cfg
                     })
+                if p_h >= s_t:
                     alertes_journal.append({"Ticker": t, "Prix": d["close"], "SL": sl_t, "TP": tp_t, "Proba": p_h})
             barre.progress((i + 1) / len(tickers_scan))
         if res_list:
@@ -370,13 +387,17 @@ with tab2:
             if opt_journal and alertes_journal:
                 mettre_a_jour_journal(api_fmp, alertes_journal)
     if "propositions_radar" in st.session_state and st.session_state.propositions_radar:
-        st.markdown("### 🎯 Propositions de Trades IA Détectées")
+        st.markdown("### 🎯 Radar d'Opportunités & Pré-Alertes IA")
         for prop in st.session_state.propositions_radar:
-            st.success(
-                f"**{prop['Entreprise']} ({prop['Ticker']})** — Confiance IA : **{prop['Proba']:.1%}** ({prop['Source']}) | "
+            msg_radar = (
+                f"**[{prop['Type']}] {prop['Entreprise']} ({prop['Ticker']})** — Confiance IA : **{prop['Proba']:.1%}** ({prop['Source']}) | "
                 f"Entrée : **{prop['Cours']:.2f} €** | SL : **{prop['SL']:.2f} €** | TP : **{prop['TP']:.2f} €** (R/R : **{prop['RR']}x**) | "
                 f"Position PEA : **{prop['Actions']} actions** ({prop['Actions'] * prop['Cours']:.0f} €)"
             )
+            if prop["Type"] == "FIRME":
+                st.success(msg_radar)
+            else:
+                st.warning(msg_radar)
 
     if "df_scan_res" in st.session_state and not st.session_state.df_scan_res.empty:
         st.info("👆 Clique sur la case à gauche d'une ligne pour ouvrir son graphique et ses réglages dans le 1er onglet.")
@@ -386,7 +407,7 @@ with tab2:
             ticker_choisi = st.session_state.df_scan_res.iloc[ligne_idx]["Ticker"]
             nom_choisi = st.session_state.df_scan_res.iloc[ligne_idx]["Entreprise"]
             if st.session_state.ticker_actif != ticker_choisi:
-                st.session_state.ticker_actif = ticker_choisi
+                st.session_state["pending_ticker"] = ticker_choisi
                 st.session_state.auto_warren = True
                 top3_clic = charger_top3(f"{ticker_choisi}_1d")
                 if top3_clic:
