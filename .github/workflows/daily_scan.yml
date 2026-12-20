@@ -18,7 +18,7 @@ jobs:
       - name: Installation de Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version: '3.12'
 
       - name: Installation des bibliothèques
         run: pip install -r requirements.txt
