@@ -43,25 +43,23 @@ def charger_avec_cache(symbol, api_fmp=""):
     return None
 
 def recuperer_avis_brokers(symbol, api_fmp=""):
-    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
     try:
-        s = requests.Session()
-        s.get("https://yahoo.com", headers=headers, timeout=5)
-        crumb = s.get("https://yahoo.com", headers=headers, timeout=5).text
-        domaine = "query2.finance" + ".yahoo.com"
-        url = f"https://{domaine}/v10/finance/quoteSummary/{symbol}"
-        resp = s.get(url, params={"modules": "financialData", "crumb": crumb}, headers=headers, timeout=8).json()
-        fd = resp["quoteSummary"]["result"][0]["financialData"]
-        reco = fd.get("recommendationKey", "N/A").replace("_", " ").upper()
-        cible_moy = fd.get("targetMeanPrice", {}).get("raw", None)
-        cible_haute = fd.get("targetHighPrice", {}).get("raw", None)
-        cible_basse = fd.get("targetLowPrice", {}).get("raw", None)
-        nb = fd.get("numberOfAnalystOpinions", {}).get("raw", 0)
+        import yfinance as yf
+        info = yf.Ticker(symbol).info
+        cible_moy = info.get("targetMeanPrice")
         if cible_moy:
-            return {"reco": reco, "cible_moy": cible_moy, "cible_haute": cible_haute, "cible_basse": cible_basse, "nb": nb}
+            reco = str(info.get("recommendationKey", "N/A")).replace("_", " ").upper()
+            return {
+                "reco": reco,
+                "cible_moy": float(cible_moy),
+                "cible_haute": float(info.get("targetHighPrice")) if info.get("targetHighPrice") else None,
+                "cible_basse": float(info.get("targetLowPrice")) if info.get("targetLowPrice") else None,
+                "nb": int(info.get("numberOfAnalystOpinions", 0)),
+            }
     except Exception:
         pass
     return None
+
 
 def calculer_regression_canaux(df, periode=100):
     n = min(len(df), int(periode))
