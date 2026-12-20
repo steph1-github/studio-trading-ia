@@ -1,0 +1,8 @@
+streamlit
+streamlit-lightweight-charts
+requests
+pandas
+pandas-ta
+xgboost
+google-genai
+pyarrow
