@@ -1,216 +1,168 @@
 import os
-import requests
+import streamlit as st
 import pandas as pd
-import numpy as np
-import pandas_ta as ta
-from datetime import datetime
-from zoneinfo import ZoneInfo
-from xgboost import XGBClassifier
+import plotly.graph_objects as go
+from google import genai
+from moteur_ia import charger_avec_cache, executer_pipeline_ia, mettre_a_jour_journal, JOURNAL_FILE
 
-CACHE_DIR = "cache_donnees"
-JOURNAL_FILE = "historique_alertes.csv"
-os.makedirs(CACHE_DIR, exist_ok=True)
+st.set_page_config(layout="wide", page_title="Studio Trading IA Modulaire")
+st.markdown(
+    "<style>.stApp { background-color: #131722; color: #ffffff; }"
+    " [data-testid='stMain'] p, [data-testid='stMain'] li, [data-testid='stMain'] span, [data-testid='stMain'] div { color: #ffffff !important; }"
+    " [data-testid='stSidebar'] p, [data-testid='stSidebar'] span, [data-testid='stSidebar'] label, [data-testid='stSidebar'] h2 { color: #111827 !important; }"
+    " [data-testid='stMetricLabel'] { color: #9ca3af !important; }"
+    " [data-testid='stAlert'] { background-color: #1e293b !important; border: 1px solid #38bdf8 !important; }"
+    " textarea, input { color: #111827 !important; }</style>",
+    unsafe_allow_html=True,
+)
 
-def date_paris():
-    return datetime.now(ZoneInfo("Europe/Paris")).strftime("%Y-%m-%d")
+default_fmp = st.secrets.get("API_FMP", "") if hasattr(st, "secrets") else ""
+default_gemini = st.secrets.get("API_GEMINI", "") if hasattr(st, "secrets") else ""
 
-def charger_avec_cache(symbol, api_fmp=""):
-    fichier_cache = os.path.join(CACHE_DIR, f"{symbol.replace('^', 'IND_')}.parquet")
-    aujourdhui = date_paris()
-    if os.path.exists(fichier_cache):
-        df_cache = pd.read_parquet(fichier_cache)
-        if len(df_cache) > 0 and str(df_cache["time"].iloc[-1])[:10] == aujourdhui:
-            return df_cache
-    domaine = "query1.finance" + ".yahoo.com"
-    url = f"https://{domaine}/v8/finance/chart/{symbol}"
-    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
-    try:
-        resp = requests.get(url, params={"range": "2y", "interval": "1d"}, headers=headers, timeout=15).json()
-        result = resp["chart"]["result"][0]
-        timestamps = result["timestamp"]
-        quote = result["indicators"]["quote"][0]
-        df = pd.DataFrame({
-            "time": pd.to_datetime(timestamps, unit="s").strftime("%Y-%m-%d"),
-            "open": quote["open"],
-            "high": quote["high"],
-            "low": quote["low"],
-            "close": quote["close"],
-            "volume": quote["volume"],
-        })
-        df = df.dropna(subset=["close"]).drop_duplicates(subset=["time"]).reset_index(drop=True)
-        if len(df) > 0:
-            df.to_parquet(fichier_cache, index=False)
-            return df
-    except Exception:
-        return None
-    return None
+st.sidebar.header("1. Cles API")
+api_fmp = st.sidebar.text_input("Cle API FMP", value=default_fmp, type="password")
+api_gemini = st.sidebar.text_input("Cle API Gemini", value=default_gemini, type="password")
 
-def calculer_triple_barrier(df, horizon, mult_tp=3.0, mult_sl=2.0):
-    targets = np.zeros(len(df))
-    closes, highs, lows, atrs = df["close"].values, df["high"].values, df["low"].values, df["ATR"].values
-    for i in range(len(df) - horizon):
-        if np.isnan(atrs[i]) or atrs[i] == 0:
-            continue
-        tp = closes[i] + (mult_tp * atrs[i])
-        sl = closes[i] - (mult_sl * atrs[i])
-        for j in range(1, horizon + 1):
-            if lows[i + j] <= sl:
-                targets[i] = 0
-                break
-            if highs[i + j] >= tp:
-                targets[i] = 1
-                break
-    return targets
+st.sidebar.header("2. Laboratoire IA (ON / OFF)")
+opt_swing = st.sidebar.toggle("Detecteur Sommets / Creux (Swing)", value=True)
+opt_mm2_12 = st.sidebar.toggle("Filtre Moyennes 2j / 12j", value=True)
+opt_pea = st.sidebar.toggle("Mode PEA (Achat seul, sans Short)", value=True)
+opt_squeeze = st.sidebar.toggle("Detecteur Squeeze / Breakout", value=True)
+opt_triple = st.sidebar.toggle("Triple Barrier (TP avant SL)", value=True)
+opt_cac = st.sidebar.toggle("Filtre & Force Relative CAC 40", value=True)
+opt_meta = st.sidebar.toggle("Meta-Labeling (Double filtre)", value=False)
+opt_journal = st.sidebar.toggle("Journal de suivi reel (CSV)", value=True)
 
-def executer_pipeline_ia(df_raw, api_fmp="", horizon=5, seuil=0.62, options=None):
-    if options is None:
-        options = {
-            "TRIPLE_BARRIER": True, "FILTRE_CAC40": True, "META_LABELING": False,
-            "MODE_PEA": True, "SQUEEZE_BOLLINGER": True, "CROISEMENT_2_12": True, "SWING_PIVOTS": True
-        }
-    df = df_raw.copy()
-    df["EMA_2"] = ta.ema(df["close"], length=2)
-    df["EMA_12"] = ta.ema(df["close"], length=12)
-    df["EMA_20"] = ta.ema(df["close"], length=20)
-    df["EMA_50"] = ta.ema(df["close"], length=50)
-    df["RSI"] = ta.rsi(df["close"], length=14)
-    df["ATR"] = ta.atr(df["high"], df["low"], df["close"], length=14)
+options_ia = {
+    "SWING_PIVOTS": opt_swing,
+    "CROISEMENT_2_12": opt_mm2_12,
+    "MODE_PEA": opt_pea,
+    "SQUEEZE_BOLLINGER": opt_squeeze,
+    "TRIPLE_BARRIER": opt_triple,
+    "FILTRE_CAC40": opt_cac,
+    "META_LABELING": opt_meta,
+}
 
-    df["MM2_SUP_MM12"] = (df["EMA_2"] > df["EMA_12"]).astype(int)
-    df["CROISEMENT_HAUSSIER_2_12"] = ((df["EMA_2"] > df["EMA_12"]) & (df["EMA_2"].shift(1) <= df["EMA_12"].shift(1))).astype(int)
-    df["CROISEMENT_BAISSIER_2_12"] = ((df["EMA_2"] < df["EMA_12"]) & (df["EMA_2"].shift(1) >= df["EMA_12"].shift(1))).astype(int)
+st.sidebar.header("3. Reglages & Risque")
+seuil_confiance = st.sidebar.slider("Seuil de confiance (%)", 50, 85, 62) / 100.0
+horizon = st.sidebar.slider("Horizon (jours)", 2, 10, 5)
+capital = st.sidebar.number_input("Capital (€)", value=5000, step=500)
+risque_pct = st.sidebar.slider("Risque max / trade (%)", 0.5, 5.0, 1.0, 0.5)
+frais_pct = st.sidebar.number_input("Frais + TTF (%)", value=0.40) / 100.0
 
-    macd = ta.macd(df["close"])
-    df["MACD_HIST"] = macd.iloc[:, 1] if macd is not None else 0.0
-    df["DIST_EMA20"] = (df["close"] - df["EMA_20"]) / df["EMA_20"].replace(0, np.nan)
-    df["ECART_2_12"] = (df["EMA_2"] - df["EMA_12"]) / df["EMA_12"].replace(0, np.nan)
-    df["MOMENTUM"] = df["close"].pct_change(5)
-    vol_mean = df["volume"].rolling(20).mean().replace(0, np.nan)
-    df["VOL_RATIO"] = (df["volume"] / vol_mean).fillna(1.0)
+tab1, tab2, tab3 = st.tabs(["📈 Analyse & Mini-WarrenAI", "🔍 Scanner CAC 40", "📒 Journal de Performance Reelle"])
 
-    # Détection des Sommets et Creux (Swing Pivots + RSI/Bollinger + Croisement 2/12)
-    min_15 = df["low"].rolling(15).min()
-    max_15 = df["high"].rolling(15).max()
-    creux_recent = (df["low"].rolling(4).min() <= min_15 * 1.01) & (df["RSI"].rolling(4).min() < 42)
-    sommet_recent = (df["high"].rolling(4).max() >= max_15 * 0.99) & (df["RSI"].rolling(4).max() > 62)
+with tab1:
+    symbole = st.text_input("Ticker (ex: VK.PA, MC.PA, TTE.PA, AIR.PA, NVDA)", "VK.PA").upper()
+    df_raw = charger_avec_cache(symbole, api_fmp)
+    if df_raw is None:
+        st.error(f"Ticker {symbole} introuvable. Vérifie le symbole.")
+        st.stop()
 
-    df["SWING_BUY"] = (creux_recent & (df["CROISEMENT_HAUSSIER_2_12"] == 1)).astype(int)
-    df["SWING_SELL"] = (sommet_recent & (df["CROISEMENT_BAISSIER_2_12"] == 1)).astype(int)
+    df, proba_actuelle, cac_haussier = executer_pipeline_ia(df_raw, api_fmp, horizon, seuil_confiance, options_ia)
 
-    features = ["RSI", "MACD_HIST", "DIST_EMA20", "ECART_2_12", "MOMENTUM", "VOL_RATIO"]
-    bb = ta.bbands(df["close"], length=20, std=2.0)
-    if bb is not None and bb.shape[1] >= 4:
-        df["BB_WIDTH"] = bb.iloc[:, 3].fillna(0)
-        df["EN_SQUEEZE"] = (df["BB_WIDTH"] < df["BB_WIDTH"].rolling(50).quantile(0.25)).astype(int)
-    else:
-        df["BB_WIDTH"] = 0.0
-        df["EN_SQUEEZE"] = 0
-    if options.get("SQUEEZE_BOLLINGER"):
-        features.append("BB_WIDTH")
+    if opt_cac and not cac_haussier:
+        st.warning("🛡️ FILTRE CAC 40 ACTIF : L'indice ^FCHI est sous sa MM200. Achats IA stricts suspendus.")
 
-    cac_haussier = True
-    if options.get("FILTRE_CAC40"):
-        df_cac = charger_avec_cache("^FCHI", api_fmp)
-        if df_cac is not None and len(df_cac) > 200:
-            df_cac["CAC_MM200"] = ta.ema(df_cac["close"], length=200)
-            df_cac["CAC_MOM"] = df_cac["close"].pct_change(5).fillna(0)
-            df_cac["CAC_REGIME"] = (df_cac["close"] > df_cac["CAC_MM200"]).astype(int)
-            df = pd.merge(df, df_cac[["time", "CAC_MOM", "CAC_REGIME"]], on="time", how="left")
-            df["CAC_MOM"] = df["CAC_MOM"].ffill().fillna(0)
-            df["CAC_REGIME"] = df["CAC_REGIME"].ffill().fillna(1)
-            df["FORCE_REL_CAC"] = df["MOMENTUM"] - df["CAC_MOM"]
-            features.append("FORCE_REL_CAC")
-            cac_haussier = bool(df["CAC_REGIME"].iloc[-1] == 1)
+    fig = go.Figure()
+    fig.add_trace(go.Candlestick(x=df["time"], open=df["open"], high=df["high"], low=df["low"], close=df["close"], name="Cours", increasing_line_color="#26a69a", decreasing_line_color="#ef5350"))
+    fig.add_trace(go.Scatter(x=df["time"], y=df["EMA_2"], mode="lines", name="EMA 2j", line=dict(color="#00E5FF", width=1.2)))
+    fig.add_trace(go.Scatter(x=df["time"], y=df["EMA_12"], mode="lines", name="EMA 12j", line=dict(color="#FFD600", width=1.5)))
+    fig.add_trace(go.Scatter(x=df["time"], y=df["EMA_20"], mode="lines", name="EMA 20j", line=dict(color="#2962FF", width=1.5, dash="dot")))
 
-    if options.get("TRIPLE_BARRIER"):
-        df["target"] = calculer_triple_barrier(df, horizon)
-        df.iloc[-horizon:, df.columns.get_loc("target")] = np.nan
-    else:
-        df["futur_ret"] = df["close"].shift(-horizon) / df["close"] - 1
-        df["target"] = np.where(df["futur_ret"].isna(), np.nan, (df["futur_ret"] > 0.005).astype(int))
+    achats = df[df["signal"] == 1]
+    ventes = df[df["signal"] == -1]
+    fig.add_trace(go.Scatter(x=achats["time"], y=achats["low"] * 0.985, mode="markers+text", name="IA BUY", text=["BUY"] * len(achats), textposition="bottom center", marker=dict(symbol="triangle-up", size=12, color="#26a69a")))
+    fig.add_trace(go.Scatter(x=ventes["time"], y=ventes["high"] * 1.015, mode="markers+text", name="IA SELL / SORTIE", text=["SELL"] * len(ventes), textposition="top center", marker=dict(symbol="triangle-down", size=12, color="#ef5350")))
 
-    if options.get("META_LABELING"):
-        df["signal_primaire"] = ((df["close"] > df["EMA_20"]) & (df["RSI"] < 70)).astype(int)
-        features.append("signal_primaire")
-    else:
-        df["signal_primaire"] = 1
+    if opt_swing:
+        creux = df[df["SWING_BUY"] == 1]
+        sommets = df[df["SWING_SELL"] == 1]
+        fig.add_trace(go.Scatter(x=creux["time"], y=creux["low"] * 0.97, mode="markers+text", name="CREUX (Achat)", text=["CREUX"] * len(creux), textposition="bottom center", marker=dict(symbol="circle", size=11, color="#00E676", line=dict(color="#ffffff", width=1.5))))
+        fig.add_trace(go.Scatter(x=sommets["time"], y=sommets["high"] * 1.03, mode="markers+text", name="SOMMET (Vente)", text=["SOMMET"] * len(sommets), textposition="top center", marker=dict(symbol="circle", size=11, color="#FF1744", line=dict(color="#ffffff", width=1.5))))
 
-    df_clean = df.dropna(subset=features + ["target"]).copy()
-    if len(df_clean) < 80 or df_clean["target"].nunique() < 2:
-        df["proba_ia"] = np.nan
-        df["signal"] = 0
-        df["position_simulee"] = 0
-        return df, 0.0, cac_haussier
+    fig.update_layout(template="plotly_dark", paper_bgcolor="#131722", plot_bgcolor="#131722", xaxis_rangeslider_visible=False, height=500, margin=dict(l=10, r=10, t=30, b=10))
+    st.plotly_chart(fig, use_container_width=True)
 
-    n = len(df_clean)
-    start_train = int(n * 0.5)
-    step = max(15, int((n - start_train) / 4))
-    probas_wf = pd.Series(index=df_clean.index, dtype=float)
-    for i in range(start_train, n, step):
-        train_s = df_clean.iloc[:i]
-        test_s = df_clean.iloc[i:min(i + step, n)]
-        if len(test_s) == 0 or train_s["target"].nunique() < 2:
-            continue
-        m = XGBClassifier(n_estimators=100, max_depth=3, learning_rate=0.05, random_state=42, eval_metric="logloss")
-        m.fit(train_s[features], train_s["target"])
-        probas_wf.loc[test_s.index] = m.predict_proba(test_s[features])[:, 1]
+    test_wf = df.dropna(subset=["proba_ia"]).copy()
+    test_wf["ret_marche"] = test_wf["close"].pct_change().fillna(0)
+    test_wf["position"] = test_wf["position_simulee"].shift(1).fillna(0)
+    test_wf["ret_net"] = (test_wf["position"] * test_wf["ret_marche"]) - (test_wf["position"].diff().abs().fillna(0) * (frais_pct / 2))
 
-    model_final = XGBClassifier(n_estimators=100, max_depth=3, learning_rate=0.05, random_state=42, eval_metric="logloss")
-    model_final.fit(df_clean[features], df_clean["target"])
-    derniere = df.dropna(subset=features).iloc[[-1]]
-    proba_actuelle = float(model_final.predict_proba(derniere[features])[0, 1])
+    perf_ia = (1 + test_wf["ret_net"]).prod() - 1
+    trades = test_wf[test_wf["position"] != 0]
+    win_rate = (trades["ret_net"] > 0).mean() if len(trades) > 0 else 0
 
-    df["proba_ia"] = probas_wf
-    df["signal"] = 0
-    df["position_simulee"] = 0
-    use_2_12 = options.get("CROISEMENT_2_12", True)
+    dernier = df.iloc[-1]
+    dist_sl = 2 * dernier["ATR"]
+    sl, tp = dernier["close"] - dist_sl, dernier["close"] + (3 * dernier["ATR"])
+    nb_actions = int((capital * (risque_pct / 100.0)) // dist_sl) if dist_sl > 0 else 0
 
-    if options.get("MODE_PEA", True):
-        en_position = False
-        jours_en_pos = 0
-        prix_stop = 0.0
-        prix_tp = 0.0
-        for idx in df.index:
-            if pd.isna(df.at[idx, "proba_ia"]):
-                continue
-            p_ia = df.at[idx, "proba_ia"]
-            cours = df.at[idx, "close"]
-            bas = df.at[idx, "low"]
-            haut = df.at[idx, "high"]
-            atr = df.at[idx, "ATR"]
-            cac_ok = (df.at[idx, "CAC_REGIME"] == 1) if (options.get("FILTRE_CAC40") and "CAC_REGIME" in df.columns) else True
-            sig_prim = df.at[idx, "signal_primaire"] == 1
-            mm2_ok_achat = (df.at[idx, "MM2_SUP_MM12"] == 1) if use_2_12 else True
-            mm2_croise_baisse = (df.at[idx, "CROISEMENT_BAISSIER_2_12"] == 1) if use_2_12 else False
-            if not en_position:
-                if p_ia >= seuil and sig_prim and cac_ok and mm2_ok_achat:
-                    en_position = True
-                    jours_en_pos = 0
-                    prix_stop = cours - 2.0 * atr
-                    prix_tp = cours + 3.0 * atr
-                    df.at[idx, "signal"] = 1
-                    df.at[idx, "position_simulee"] = 1
-            else:
-                jours_en_pos += 1
-                df.at[idx, "position_simulee"] = 1
-                en_squeeze = (df.at[idx, "EN_SQUEEZE"] == 1) if options.get("SQUEEZE_BOLLINGER") else False
-                if mm2_croise_baisse or bas <= prix_stop or haut >= prix_tp or (jours_en_pos >= horizon and not en_squeeze):
-                    en_position = False
-                    df.at[idx, "signal"] = -1
-                    df.at[idx, "position_simulee"] = 0
-    else:
-        cond_achat = (df["proba_ia"] >= seuil) & (df["signal_primaire"] == 1)
-        cond_vente = df["proba_ia"] <= (1 - seuil)
-        if use_2_12:
-            cond_achat = cond_achat & (df["MM2_SUP_MM12"] == 1)
-            cond_vente = cond_vente & (df["MM2_SUP_MM12"] == 0)
-        if options.get("FILTRE_CAC40") and "CAC_REGIME" in df.columns:
-            cond_achat = cond_achat & (df["CAC_REGIME"] == 1)
-        if options.get("SQUEEZE_BOLLINGER"):
-            cond_vente = cond_vente & (df["EN_SQUEEZE"] == 0)
-        df.loc[cond_achat, "signal"] = 1
-        df.loc[cond_vente, "signal"] = -1
-        df["position_simulee"] = df["signal"].replace(0, np.nan).ffill().fillna(0)
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Rendement Net Walk-Forward", f"{perf_ia:.2%}")
+    c2.metric("Win Rate Net", f"{win_rate:.1%}")
+    c3.metric("Proba IA Aujourd'hui", f"{proba_actuelle:.1%}")
+    c4.metric("Position PEA Conseillée", f"{nb_actions} actions ({nb_actions * dernier['close']:.0f} €)", f"SL: {sl:.2f} | TP: {tp:.2f}")
 
-    if options.get("FILTRE_CAC40") and not cac_haussier:
-        proba_actuelle = min(proba_actuelle, 0.49)
+    if api_gemini:
+        q_user = st.chat_input(f"Interroge Mini-WarrenAI sur {symbole}...")
+        if q_user:
+            with st.chat_message("assistant"):
+                with st.spinner("Analyse en cours..."):
+                    try:
+                        client = genai.Client(api_key=api_gemini.strip())
+                        prompt = f"Analyse quantitativement {symbole} (Cours: {dernier['close']:.2f}, EMA2j: {dernier['EMA_2']:.2f}, EMA12j: {dernier['EMA_12']:.2f}, RSI: {dernier['RSI']:.1f}, Proba IA: {proba_actuelle:.1%}, Signal Creux: {dernier['SWING_BUY']}, Signal Sommet: {dernier['SWING_SELL']}, Perf Backtest Net: {perf_ia:.2%}, Mode PEA: {opt_pea}, CAC 40 haussier: {cac_haussier}, SL: {sl:.2f}, TP: {tp:.2f}). Question : {q_user}"
+                        rep = client.models.generate_content(model="gemini-3.5-flash-lite", contents=prompt)
+                        st.markdown(rep.text)
+                    except Exception as e:
+                        st.error(f"Détail Gemini : {e}")
+
+with tab2:
+    liste_tickers = st.text_area("Tickers à scanner :", "MC.PA, TTE.PA, AIR.PA, SAN.PA, OR.PA, BNP.PA, SU.PA, AI.PA, SAF.PA, DG.PA, VK.PA")
+    if st.button("🚀 Lancer le Scanner avec les options actives"):
+        tickers = [t.strip().upper() for t in liste_tickers.split(",") if t.strip()]
+        res_list = list()
+        alertes_journal = list()
+        barre = st.progress(0)
+        for i, t in enumerate(tickers):
+            df_t = charger_avec_cache(t, api_fmp)
+            if df_t is not None and len(df_t) > 100:
+                df_t, p_h, _ = executer_pipeline_ia(df_t, api_fmp, horizon, seuil_confiance, options_ia)
+                d = df_t.iloc[-1]
+                sl_t, tp_t = d["close"] - 2 * d["ATR"], d["close"] + 3 * d["ATR"]
+                swing_txt = "🟢 CREUX" if d["SWING_BUY"] == 1 else ("🔴 SOMMET" if d["SWING_SELL"] == 1 else "-")
+                res_list.append({
+                    "Ticker": t,
+                    "Proba IA (%)": round(p_h * 100, 1),
+                    "Pivot Swing": swing_txt,
+                    "Cours": round(d["close"], 2),
+                    "EMA 2/12": "🟢 Haussier" if d["EMA_2"] > d["EMA_12"] else "🔴 Baissier",
+                    "SL": round(sl_t, 2),
+                    "TP": round(tp_t, 2),
+                })
+                if p_h >= seuil_confiance or (opt_swing and d["SWING_BUY"] == 1):
+                    alertes_journal.append({"Ticker": t, "Prix": d["close"], "SL": sl_t, "TP": tp_t, "Proba": p_h})
+            barre.progress((i + 1) / len(tickers))
+
+        if res_list:
+            st.dataframe(pd.DataFrame(res_list).sort_values(by="Proba IA (%)", ascending=False), use_container_width=True)
+            if opt_journal and alertes_journal:
+                mettre_a_jour_journal(api_fmp, alertes_journal)
+                st.success(f"📒 {len(alertes_journal)} alerte(s) enregistrée(s) !")
+
+with tab3:
+    st.subheader("📒 Suivi Réel des Alertes IA")
+    if opt_journal:
+        if st.button("🔄 Actualiser les résultats"):
+            df_journal = mettre_a_jour_journal(api_fmp)
+        elif os.path.exists(JOURNAL_FILE):
+            df_journal = pd.read_csv(JOURNAL_FILE)
+        else:
+            df_journal = pd.DataFrame()
+
+        if not df_journal.empty:
+            clos = df_journal[df_journal["Statut"] != "EN COURS"]
+            taux_reussite = (clos["Statut"] == "GAGNE (TP)").mean() if len(clos) > 0 else 0
+            j1, j2, j3 = st.columns(3)
+            j1.metric("Total Alertes Emises", len(df_journal))
+            j2.metric("Trades Clotures", len(clos))
