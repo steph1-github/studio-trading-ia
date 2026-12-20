@@ -3,7 +3,7 @@ import streamlit as st
 import pandas as pd
 import plotly.graph_objects as go
 from google import genai
-from moteur_ia import charger_avec_cache, executer_pipeline_ia, mettre_a_jour_journal, recuperer_avis_brokers, calculer_regression_canaux, auto_optimiser_ia, charger_top3, sauvegarder_top3, JOURNAL_FILE
+from moteur_ia import charger_avec_cache, executer_pipeline_ia, mettre_a_jour_journal, recuperer_avis_brokers, calculer_regression_canaux, auto_optimiser_ia, charger_top3, sauvegarder_top3, verifier_prochains_resultats, simuler_portefeuille_global, JOURNAL_FILE
 
 st.set_page_config(layout="wide", page_title="Studio Trading IA SBF 120")
 st.markdown(
@@ -49,7 +49,7 @@ NOMS_SBF120 = {
     "VIV.PA": "Vivendi", "VK.PA": "Vallourec", "VRLA.PA": "Verallia", "WLN.PA": "Worldline"
 }
 SBF_120 = list(NOMS_SBF120.keys())
-if "ticker_actif" not in st.session_state:
+vif "ticker_actif" not in st.session_state:
     st.session_state.ticker_actif = "VK.PA"
 if "auto_warren" not in st.session_state:
     st.session_state.auto_warren = False
@@ -79,7 +79,11 @@ api_fmp = st.sidebar.text_input("Cle API FMP", value=default_fmp, type="password
 api_gemini = st.sidebar.text_input("Cle API Gemini", value=default_gemini, type="password")
 mode_epure = st.sidebar.toggle("🎯 Uniquement Points Achat / Vente", value=False)
 
-st.sidebar.header("2. Modules IA (ON / OFF)")
+st.sidebar.header("2. Modules IA v4 (ON / OFF)")
+opt_multi_train = st.sidebar.toggle("🌍 Entraînement Multi-Actions CAC 40", value=True)
+opt_fractionne = st.sidebar.toggle("✂️ Sortie Fractionnée 50/50 + Supertrend", value=True)
+opt_kelly = st.sidebar.toggle("⚖️ Allocation Kelly selon Confiance", value=True)
+opt_earnings = st.sidebar.toggle("🛡️ Alerte Résultats Financiers (3j)", value=True)
 opt_extremums = st.sidebar.toggle("IA Points Bas / Points Hauts", value=True)
 opt_ml_rsi = st.sidebar.toggle("ML RSI Lorentzian k-NN", value=True)
 opt_reg = st.sidebar.toggle("Canal Regression (+/-1 et +/-2)", value=True)
@@ -87,9 +91,7 @@ opt_swing = st.sidebar.toggle("Detecteur Sommets / Creux", value=True)
 opt_mm2_12 = st.sidebar.toggle("Filtre Moyennes Mobiles", value=True)
 opt_pea = st.sidebar.toggle("Mode PEA (Achat seul)", value=True)
 opt_squeeze = st.sidebar.toggle("Detecteur Squeeze / Breakout", value=True)
-opt_triple = st.sidebar.toggle("Triple Barrier (TP avant SL)", value=True)
 opt_cac = st.sidebar.toggle("Filtre & Force Relative CAC 40", value=True)
-opt_meta = st.sidebar.toggle("Meta-Labeling (Double filtre)", value=False)
 opt_journal = st.sidebar.toggle("Journal de suivi reel (CSV)", value=True)
 st.sidebar.header("3. Curseurs d'Optimisation")
 with st.sidebar.expander("📈 Groupe A : Indicateurs & Canaux", expanded=False):
@@ -116,7 +118,7 @@ with st.sidebar.expander("🧠 Groupe C : Cerveau IA & Risque", expanded=True):
     mult_tp = st.slider("Take-Profit (xATR)", 1.5, 6.0, step=0.1, key="cfg_tp")
     max_depth = st.slider("Profondeur Arbre XGBoost", 2, 6, key="cfg_depth")
     capital = st.number_input("Capital (€)", value=5000, step=500)
-    risque_pct = st.slider("Risque max / trade (%)", 0.5, 5.0, 1.0, 0.5)
+    risque_pct = st.slider("Risque base / trade (%)", 0.5, 5.0, 1.0, 0.5)
     frais_pct = st.number_input("Frais + TTF (%)", value=0.40) / 100.0
 
 st.sidebar.header("4. Sauvegarde Top 3 (JSON)")
@@ -130,17 +132,17 @@ if fichier_import is not None:
     st.sidebar.success("✅ Top 3 restauré !")
 
 options_ia = {
+    "TRAIN_MULTI_ACTIONS": opt_multi_train, "SORTIE_FRACTIONNEE": opt_fractionne,
     "MODE_EXTREMUMS": opt_extremums, "MULT_ATR": mult_atr, "MULT_SL": mult_sl, "MULT_TP": mult_tp,
     "EMA_FAST": ema_fast, "EMA_SLOW": ema_slow, "RSI_LEN": rsi_len, "ATR_LEN": atr_len,
     "BB_LEN": bb_len, "BB_STD": bb_std, "ST_MULT": st_mult, "MAX_DEPTH": max_depth, "PERIODE_REG": periode_reg,
     "USE_ML_RSI": opt_ml_rsi, "ML_RSI_LEN": ml_rsi_len, "ML_K": ml_k, "ML_MEM": ml_mem,
     "SWING_PIVOTS": opt_swing, "SENSIBILITE_SWING": sensibilite_swing,
     "CROISEMENT_2_12": opt_mm2_12, "MODE_PEA": opt_pea,
-    "SQUEEZE_BOLLINGER": opt_squeeze, "TRIPLE_BARRIER": opt_triple,
-    "FILTRE_CAC40": opt_cac, "META_LABELING": opt_meta,
+    "SQUEEZE_BOLLINGER": opt_squeeze, "FILTRE_CAC40": opt_cac,
 }
 
-tab1, tab2, tab3 = st.tabs(["📈 Analyse & Mini-WarrenAI", "🔍 Scanner & Radar IA", "📒 Journal de Performance Reelle"])
+tab1, tab2, tab3, tab4 = st.tabs(["📈 Analyse & Mini-WarrenAI", "🔍 Scanner & Radar IA", "💼 Portefeuille PEA Global", "📒 Journal Réel"])
 with tab1:
     col_s1, col_s2, col_s3 = st.columns([2, 1, 2])
     with col_s1:
@@ -165,8 +167,8 @@ with tab1:
     top3_liste = charger_top3(cle_actif)
     c_opt1, c_opt2, c_opt3 = st.columns([2, 2, 2])
     with c_opt1:
-        if st.button("🧠 Auto-Optimiser IA v3 (2 Passes & Top 3)"):
-            with st.spinner("Exploration large + Raffinement fin (XGBoost + Random Forest)..."):
+        if st.button("🧠 Auto-Optimiser IA v4 (2 Passes & Top 3)"):
+            with st.spinner("Exploration large + Raffinement fin..."):
                 _, _, _, top3_liste, df_log = auto_optimiser_ia(df_raw, cle_actif, api_fmp, options=options_ia, frais_pct=frais_pct)
                 st.session_state["df_log_opt"] = df_log
             if top3_liste:
@@ -194,7 +196,7 @@ with tab1:
             st.success("✅ Tes réglages manuels ont été enregistrés dans le Top 3 !")
 
     if "df_log_opt" in st.session_state and not st.session_state["df_log_opt"].empty:
-        with st.expander("📋 Journal d'auto-amélioration v3 (Exploration & Raffinement)", expanded=False):
+        with st.expander("📋 Journal d'auto-amélioration v4", expanded=False):
             st.dataframe(st.session_state["df_log_opt"], use_container_width=True)
 
     df, proba_actuelle, cac_haussier = executer_pipeline_ia(df_raw, api_fmp, horizon, seuil_confiance, options_ia)
@@ -202,9 +204,16 @@ with tab1:
     dernier = df.iloc[-1]
     dist_sl = mult_sl * dernier["ATR"]
     sl, tp = dernier["close"] - dist_sl, dernier["close"] + (mult_tp * dernier["ATR"])
-    nb_actions = int((capital * (risque_pct / 100.0)) // dist_sl) if dist_sl > 0 else 0
+
+    facteur_kelly = min(2.0, max(0.5, (proba_actuelle / max(0.5, seuil_confiance)) ** 2)) if opt_kelly else 1.0
+    risque_effectif = risque_pct * facteur_kelly
+    nb_actions = int((capital * (risque_effectif / 100.0)) // dist_sl) if dist_sl > 0 else 0
     proba_vente_now = float(dernier.get("proba_vente", 0.0))
     ratio_rr = round(mult_tp / max(0.1, mult_sl), 2)
+
+    alerte_res, msg_res = verifier_prochains_resultats(symbole) if opt_earnings else (False, "")
+    if alerte_res:
+        st.error(f"🛡️ **ALERTE CALENDRIER FINANCIER :** {msg_res} sur **{nom_complet}**. Risque élevé de gap à l'ouverture !")
 
     feux_verts = []
     if proba_actuelle >= seuil_confiance:
@@ -216,12 +225,12 @@ with tab1:
     if top3_liste and top3_liste[0].get("win_rate", 0) > 55:
         feux_verts.append(f"Stratégie Top 3 ({top3_liste[0]['win_rate']}%)")
 
-    if len(feux_verts) >= 2 and proba_actuelle >= seuil_confiance:
+    if len(feux_verts) >= 2 and proba_actuelle >= seuil_confiance and not alerte_res:
         st.success(
             f"🎯 **PROPOSITION DE TRADE IA ({len(feux_verts)} Feux Verts : {', '.join(feux_verts)})**\n\n"
             f"* **Action :** Achat Point Bas sur **{nom_complet} ({symbole})** à **{dernier['close']:.2f} €**\n"
             f"* **Stop-Loss :** **{sl:.2f} €** ({(sl/dernier['close']-1)*100:.1f}%) | **Take-Profit :** **{tp:.2f} €** (+{(tp/dernier['close']-1)*100:.1f}%) | **Ratio Gain/Risque :** **{ratio_rr}x**\n"
-            f"* **Taille PEA Conseillée :** **{nb_actions} actions** (soit **{nb_actions * dernier['close']:.0f} €**, risque max **{capital * risque_pct / 100:.0f} €**)"
+            f"* **Taille PEA (Kelly {facteur_kelly:.1f}x) :** **{nb_actions} actions** (soit **{nb_actions * dernier['close']:.0f} €**, risque **{capital * risque_effectif / 100:.0f} €**)"
         )
     elif proba_vente_now >= seuil_confiance:
         st.warning(f"⚠️ **ALERTE PRISE DE PROFIT / POINT HAUT ({proba_vente_now:.0%}) :** L'IA détecte un sommet potentiel sur **{nom_complet}** autour de **{dernier['close']:.2f} €**.")
@@ -294,10 +303,10 @@ with tab1:
 
     importances = df.attrs.get("importances", {})
     if importances:
-        with st.expander("🧠 Cerveau IA : Importance des indicateurs dans la décision", expanded=False):
+        with st.expander("🧠 Cerveau IA : Importance des 6 variables pures", expanded=False):
             df_imp = pd.DataFrame({"Indicateur": list(importances.keys()), "Poids (%)": [round(v * 100, 1) for v in importances.values()]}).sort_values("Poids (%)", ascending=True)
             fig_imp = go.Figure(go.Bar(x=df_imp["Poids (%)"], y=df_imp["Indicateur"], orientation="h", marker_color="#38bdf8"))
-            fig_imp.update_layout(template="plotly_dark", paper_bgcolor="#131722", plot_bgcolor="#131722", font=dict(color="#ffffff", size=11), height=320, margin=dict(l=10, r=10, t=20, b=20))
+            fig_imp.update_layout(template="plotly_dark", paper_bgcolor="#131722", plot_bgcolor="#131722", font=dict(color="#ffffff", size=11), height=280, margin=dict(l=10, r=10, t=20, b=20))
             st.plotly_chart(fig_imp, use_container_width=True)
 
     if api_gemini:
@@ -416,6 +425,33 @@ with tab2:
             st.success(f"✅ {nom_choisi} ({ticker_choisi}) chargé ! Cliquez sur l'onglet '📈 Analyse & Mini-WarrenAI' en haut à gauche.")
 
 with tab3:
+    st.subheader("💼 Simulateur de Portefeuille PEA Global (Rotation sur les meilleurs signaux)")
+    col_p1, col_p2 = st.columns([1, 2])
+    max_lignes = col_p1.slider("Nombre max de lignes simultanées en PEA :", 2, 6, 3)
+    tickers_pf = ["MC.PA", "TTE.PA", "AIR.PA", "SAN.PA", "OR.PA", "BNP.PA", "SU.PA", "AI.PA", "SAF.PA", "CS.PA", "CAP.PA", "SGO.PA", "VK.PA", "GLE.PA", "DG.PA"]
+    if col_p2.button("🚀 Simuler mon Portefeuille PEA sur 1 an (Top 15 CAC 40)"):
+        with st.spinner("Simulation de rotation du capital réel sur les meilleurs signaux Top 3..."):
+            df_cap, bilan = simuler_portefeuille_global(tickers_pf, api_fmp, capital_init=float(capital), max_lignes=max_lignes, frais_pct=frais_pct, options_base=options_ia)
+            st.session_state["bilan_pf"] = (df_cap, bilan)
+
+    if "bilan_pf" in st.session_state:
+        df_cap, bilan = st.session_state["bilan_pf"]
+        if not df_cap.empty:
+            p1, p2, p3, p4 = st.columns(4)
+            p1.metric("Capital Initial", f"{capital:,.0f} €")
+            p2.metric("Capital Final PEA", f"{bilan['capital_final']:,.0f} €", f"{bilan['perf']:+.2%}")
+            p3.metric("Trades Exécutés", bilan["nb_trades"])
+            p4.metric("Win Rate Global", f"{bilan['win_rate']:.1%}")
+
+            fig_pf = go.Figure(go.Scatter(x=df_cap["Date"], y=df_cap["Capital_PEA"], mode="lines", name="Capital PEA (€)", line=dict(color="#00e676", width=2.5), fill="tozeroy", fillcolor="rgba(0, 230, 118, 0.1)"))
+            fig_pf.update_layout(template="plotly_dark", paper_bgcolor="#131722", plot_bgcolor="#131722", font=dict(color="#ffffff"), height=380, margin=dict(l=10, r=10, t=20, b=30))
+            st.plotly_chart(fig_pf, use_container_width=True)
+
+            if "journal" in bilan and not bilan["journal"].empty:
+                with st.expander("📋 Détail des trades simulés du portefeuille global"):
+                    st.dataframe(bilan["journal"], use_container_width=True)
+
+with tab4:
     st.subheader("📒 Suivi Réel des Alertes IA")
     if opt_journal:
         if st.button("🔄 Actualiser les résultats"):
