@@ -8,9 +8,9 @@ from moteur_ia import charger_avec_cache, executer_pipeline_ia, mettre_a_jour_jo
 st.set_page_config(layout="wide", page_title="Studio Trading IA Modulaire")
 st.markdown(
     "<style>.stApp { background-color: #131722; color: #ffffff; }"
-    " [data-testid='stMetricValue'] { color: #ffffff !important; }"
+    " .stApp p, .stApp li, .stApp span, .stApp div { color: #ffffff !important; }"
     " [data-testid='stMetricLabel'] { color: #9ca3af !important; }"
-    " textarea { color: #111827 !important; }</style>",
+    " textarea, input { color: #111827 !important; }</style>",
     unsafe_allow_html=True,
 )
 
