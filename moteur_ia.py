@@ -60,6 +60,7 @@ def charger_avec_cache(symbol, api_fmp="", intervalle="1d"):
     except Exception:
         return None
     return None
+
 def recuperer_avis_brokers(symbol, api_fmp=""):
     try:
         import yfinance as yf
@@ -89,7 +90,6 @@ def calculer_regression_canaux(df, periode=100):
         "up1": droite + 1.0 * ecart_type, "up2": droite + 2.0 * ecart_type,
         "dn1": droite - 1.0 * ecart_type, "dn2": droite - 2.0 * ecart_type,
     }
-
 def charger_top3(cle_actif):
     if os.path.exists(TOP3_FILE):
         try:
@@ -112,7 +112,7 @@ def sauvegarder_top3(cle_actif, nouveaux_candidats):
     tous = existants + nouveaux_candidats
     uniques = {}
     for item in tous:
-        sig = f"{item['horizon']}_{item['seuil']}_{item['mult_atr']}_{item['mult_sl']}_{item['mult_tp']}"
+        sig = f"{item['horizon']}_{item['seuil']}_{item['mult_atr']}_{item['mult_sl']}_{item['mult_tp']}_{item.get('ema_f', 2)}_{item.get('ema_s', 12)}_{item.get('max_depth', 3)}"
         if sig not in uniques or item["score"] > uniques[sig]["score"]:
             uniques[sig] = item
     tries = sorted(uniques.values(), key=lambda x: x["score"], reverse=True)[:3]
@@ -120,6 +120,38 @@ def sauvegarder_top3(cle_actif, nouveaux_candidats):
     with open(TOP3_FILE, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2)
     return tries
+
+def calculer_triple_barrier(df, horizon, mult_tp=3.0, mult_sl=2.0):
+    targets = np.zeros(len(df))
+    closes, highs, lows, atrs = df["close"].values, df["high"].values, df["low"].values, df["ATR"].values
+    for i in range(len(df) - horizon):
+        if np.isnan(atrs[i]) or atrs[i] == 0:
+            continue
+        tp, sl = closes[i] + (mult_tp * atrs[i]), closes[i] - (mult_sl * atrs[i])
+        for j in range(1, horizon + 1):
+            if lows[i + j] <= sl:
+                targets[i] = 0
+                break
+            if highs[i + j] >= tp:
+                targets[i] = 1
+                break
+    return targets
+
+def calculer_cibles_extremums(df, horizon=6, mult_atr=1.5):
+    n = len(df)
+    target_buy, target_sell = np.zeros(n), np.zeros(n)
+    closes, highs, lows, atrs = df["close"].values, df["high"].values, df["low"].values, df["ATR"].values
+    for i in range(5, n - horizon):
+        if np.isnan(atrs[i]) or atrs[i] == 0:
+            continue
+        est_creux_local = lows[i] <= np.min(lows[i - 4:i + 3]) * 1.005
+        max_futur, min_futur = np.max(highs[i + 1:i + horizon + 1]), np.min(lows[i + 1:i + horizon + 1])
+        if est_creux_local and (max_futur - closes[i]) >= mult_atr * atrs[i] and min_futur >= lows[i] - 0.8 * atrs[i]:
+            target_buy[i] = 1
+        est_sommet_local = highs[i] >= np.max(highs[i - 4:i + 3]) * 0.995
+        if est_sommet_local and (closes[i] - min_futur) >= mult_atr * atrs[i] and max_futur <= highs[i] + 0.8 * atrs[i]:
+            target_sell[i] = 1
+    return target_buy, target_sell
 def calculer_ml_rsi_zeiierman(df, rsi_base=14, memory_depth=500, k_neighbors=8, st_mult_base=1.5, atr_factor=0.5):
     def scale01(s, length=100):
         lo = s.rolling(length, min_periods=10).min()
@@ -204,46 +236,29 @@ def calculer_ml_rsi_zeiierman(df, rsi_base=14, memory_depth=500, k_neighbors=8, 
     df["ML_LONG"] = ((df["ML_BIAS"] == 1) & (df["ML_CONF"] >= 50) & (df["ML_ST_DIR"] == 1) & (~chop_now) & vol_healthy).astype(int)
     df["ML_SHORT"] = ((df["ML_BIAS"] == -1) & (df["ML_CONF"] >= 50) & (df["ML_ST_DIR"] == -1) & (~chop_now) & vol_healthy).astype(int)
     return df
-def calculer_triple_barrier(df, horizon, mult_tp=3.0, mult_sl=2.0):
-    targets = np.zeros(len(df))
-    closes, highs, lows, atrs = df["close"].values, df["high"].values, df["low"].values, df["ATR"].values
-    for i in range(len(df) - horizon):
-        if np.isnan(atrs[i]) or atrs[i] == 0:
-            continue
-        tp, sl = closes[i] + (mult_tp * atrs[i]), closes[i] - (mult_sl * atrs[i])
-        for j in range(1, horizon + 1):
-            if lows[i + j] <= sl:
-                targets[i] = 0
-                break
-            if highs[i + j] >= tp:
-                targets[i] = 1
-                break
-    return targets
-
-def calculer_cibles_extremums(df, horizon=6, mult_atr=1.5):
-    n = len(df)
-    target_buy, target_sell = np.zeros(n), np.zeros(n)
-    closes, highs, lows, atrs = df["close"].values, df["high"].values, df["low"].values, df["ATR"].values
-    for i in range(5, n - horizon):
-        if np.isnan(atrs[i]) or atrs[i] == 0:
-            continue
-        est_creux_local = lows[i] <= np.min(lows[i - 4:i + 3]) * 1.005
-        max_futur, min_futur = np.max(highs[i + 1:i + horizon + 1]), np.min(lows[i + 1:i + horizon + 1])
-        if est_creux_local and (max_futur - closes[i]) >= mult_atr * atrs[i] and min_futur >= lows[i] - 0.8 * atrs[i]:
-            target_buy[i] = 1
-        est_sommet_local = highs[i] >= np.max(highs[i - 4:i + 3]) * 0.995
-        if est_sommet_local and (closes[i] - min_futur) >= mult_atr * atrs[i] and max_futur <= highs[i] + 0.8 * atrs[i]:
-            target_sell[i] = 1
-    return target_buy, target_sell
-
 def executer_pipeline_ia(df_raw, api_fmp="", horizon=5, seuil=0.62, options=None):
     if options is None:
         options = {}
-    mult_atr, mult_sl, mult_tp = float(options.get("MULT_ATR", 1.5)), float(options.get("MULT_SL", 2.0)), float(options.get("MULT_TP", 3.0))
+    mult_atr = float(options.get("MULT_ATR", 1.5))
+    mult_sl = float(options.get("MULT_SL", 2.0))
+    mult_tp = float(options.get("MULT_TP", 3.0))
+    ema_f_len = int(options.get("EMA_FAST", 2))
+    ema_s_len = int(options.get("EMA_SLOW", 12))
+    rsi_len = int(options.get("RSI_LEN", 14))
+    atr_len = int(options.get("ATR_LEN", 14))
+    bb_len = int(options.get("BB_LEN", 20))
+    bb_std = float(options.get("BB_STD", 2.0))
+    st_mult = float(options.get("ST_MULT", 1.5))
+    max_depth = int(options.get("MAX_DEPTH", 3))
+    periode_reg = int(options.get("PERIODE_REG", 100))
+
     df = df_raw.copy()
-    df["EMA_2"], df["EMA_12"] = ta.ema(df["close"], length=2), ta.ema(df["close"], length=12)
-    df["EMA_20"], df["EMA_50"] = ta.ema(df["close"], length=20), ta.ema(df["close"], length=50)
-    df["RSI"], df["ATR"] = ta.rsi(df["close"], length=14), ta.atr(df["high"], df["low"], df["close"], length=14)
+    df["EMA_2"] = ta.ema(df["close"], length=ema_f_len)
+    df["EMA_12"] = ta.ema(df["close"], length=ema_s_len)
+    df["EMA_20"] = ta.ema(df["close"], length=20)
+    df["EMA_50"] = ta.ema(df["close"], length=50)
+    df["RSI"] = ta.rsi(df["close"], length=rsi_len)
+    df["ATR"] = ta.atr(df["high"], df["low"], df["close"], length=atr_len)
     df["MM2_SUP_MM12"] = (df["EMA_2"] > df["EMA_12"]).astype(int)
     df["CROISEMENT_HAUSSIER_2_12"] = ((df["EMA_2"] > df["EMA_12"]) & (df["EMA_2"].shift(1) <= df["EMA_12"].shift(1))).astype(int)
     df["CROISEMENT_BAISSIER_2_12"] = ((df["EMA_2"] < df["EMA_12"]) & (df["EMA_2"].shift(1) >= df["EMA_12"].shift(1))).astype(int)
@@ -254,11 +269,15 @@ def executer_pipeline_ia(df_raw, api_fmp="", horizon=5, seuil=0.62, options=None
     df["ECART_2_12"] = (df["EMA_2"] - df["EMA_12"]) / df["EMA_12"].replace(0, np.nan)
     df["MOMENTUM"] = df["close"].pct_change(5)
     df["VOL_RATIO"] = (df["volume"] / df["volume"].rolling(20).mean().replace(0, np.nan)).fillna(1.0)
-    reg_mean, reg_std = df["close"].rolling(50, min_periods=10).mean(), df["close"].rolling(50, min_periods=10).std().replace(0, np.nan)
+
+    win_reg = max(15, min(periode_reg, 100))
+    reg_mean = df["close"].rolling(win_reg, min_periods=10).mean()
+    reg_std = df["close"].rolling(win_reg, min_periods=10).std().replace(0, np.nan)
     df["REG_ZSCORE"] = ((df["close"] - reg_mean) / reg_std).fillna(0.0)
 
-    df = calculer_ml_rsi_zeiierman(df, rsi_base=int(options.get("ML_RSI_LEN", 14)), memory_depth=int(options.get("ML_MEM", 500)), k_neighbors=int(options.get("ML_K", 8)))
+    df = calculer_ml_rsi_zeiierman(df, rsi_base=int(options.get("ML_RSI_LEN", 14)), memory_depth=int(options.get("ML_MEM", 500)), k_neighbors=int(options.get("ML_K", 8)), st_mult_base=st_mult)
     df["DIST_ML_ST"] = (df["close"] - df["ML_ST"]) / df["close"].replace(0, np.nan)
+
     sens = int(options.get("SENSIBILITE_SWING", 5))
     fenetre, rsi_bas, rsi_haut = max(5, 32 - (sens * 2)), 30 + (sens * 2), 72 - (sens * 2)
     min_f, max_f = df["low"].rolling(fenetre).min(), df["high"].rolling(fenetre).max()
@@ -268,7 +287,7 @@ def executer_pipeline_ia(df_raw, api_fmp="", horizon=5, seuil=0.62, options=None
     df["SWING_SELL"] = (sommet_recent & (df["CROISEMENT_BAISSIER_2_12"] == 1)).astype(int)
 
     features = ["RSI", "MACD_HIST", "DIST_EMA20", "DIST_EMA50", "ECART_2_12", "MOMENTUM", "VOL_RATIO", "REG_ZSCORE", "ML_RSI", "ML_CONF", "ML_BIAS", "DIST_ML_ST", "SWING_BUY", "SWING_SELL"]
-    bb = ta.bbands(df["close"], length=20, std=2.0)
+    bb = ta.bbands(df["close"], length=bb_len, std=bb_std)
     if bb is not None and bb.shape[1] >= 4:
         df["BB_WIDTH"] = bb.iloc[:, 3].fillna(0)
         df["EN_SQUEEZE"] = (df["BB_WIDTH"] < df["BB_WIDTH"].rolling(50).quantile(0.25)).astype(int)
@@ -276,7 +295,6 @@ def executer_pipeline_ia(df_raw, api_fmp="", horizon=5, seuil=0.62, options=None
         df["BB_WIDTH"], df["EN_SQUEEZE"] = 0.0, 0
     if options.get("SQUEEZE_BOLLINGER"):
         features.append("BB_WIDTH")
-
     cac_haussier = True
     if options.get("FILTRE_CAC40"):
         df_cac = charger_avec_cache("^FCHI", api_fmp)
@@ -308,6 +326,7 @@ def executer_pipeline_ia(df_raw, api_fmp="", horizon=5, seuil=0.62, options=None
     df["signal_primaire"] = ((df["close"] > df["EMA_20"]) & (df["RSI"] < 70)).astype(int) if options.get("META_LABELING") else 1
     if options.get("META_LABELING"):
         features.append("signal_primaire")
+
     df_clean = df.dropna(subset=features + ["target"]).copy()
     if len(df_clean) < 80 or df_clean["target"].nunique() < 2:
         df["proba_ia"], df["proba_vente"], df["signal"], df["position_simulee"] = np.nan, np.nan, 0, 0
@@ -323,17 +342,17 @@ def executer_pipeline_ia(df_raw, api_fmp="", horizon=5, seuil=0.62, options=None
         if len(test_s) == 0 or train_s["target"].nunique() < 2:
             continue
         poids_pos = max(1.0, (train_s["target"] == 0).sum() / max(1, (train_s["target"] == 1).sum()))
-        m = XGBClassifier(n_estimators=120, max_depth=3, learning_rate=0.05, scale_pos_weight=poids_pos, random_state=42, eval_metric="logloss")
+        m = XGBClassifier(n_estimators=120, max_depth=max_depth, learning_rate=0.05, scale_pos_weight=poids_pos, random_state=42, eval_metric="logloss")
         m.fit(train_s[features], train_s["target"])
         probas_wf.loc[test_s.index] = m.predict_proba(test_s[features])[:, 1]
         if mode_extremums and train_s["target_sell"].nunique() >= 2:
             poids_sell = max(1.0, (train_s["target_sell"] == 0).sum() / max(1, (train_s["target_sell"] == 1).sum()))
-            m_s = XGBClassifier(n_estimators=120, max_depth=3, learning_rate=0.05, scale_pos_weight=poids_sell, random_state=42, eval_metric="logloss")
+            m_s = XGBClassifier(n_estimators=120, max_depth=max_depth, learning_rate=0.05, scale_pos_weight=poids_sell, random_state=42, eval_metric="logloss")
             m_s.fit(train_s[features], train_s["target_sell"])
             probas_sell_wf.loc[test_s.index] = m_s.predict_proba(test_s[features])[:, 1]
 
     poids_final = max(1.0, (df_clean["target"] == 0).sum() / max(1, (df_clean["target"] == 1).sum()))
-    model_final = XGBClassifier(n_estimators=120, max_depth=3, learning_rate=0.05, scale_pos_weight=poids_final, random_state=42, eval_metric="logloss")
+    model_final = XGBClassifier(n_estimators=120, max_depth=max_depth, learning_rate=0.05, scale_pos_weight=poids_final, random_state=42, eval_metric="logloss")
     model_final.fit(df_clean[features], df_clean["target"])
     derniere = df.dropna(subset=features).iloc[[-1]]
     proba_actuelle = float(model_final.predict_proba(derniere[features])[0, 1])
@@ -341,7 +360,7 @@ def executer_pipeline_ia(df_raw, api_fmp="", horizon=5, seuil=0.62, options=None
     proba_vente_act = 0.0
     if mode_extremums and df_clean["target_sell"].nunique() >= 2:
         poids_s_fin = max(1.0, (df_clean["target_sell"] == 0).sum() / max(1, (df_clean["target_sell"] == 1).sum()))
-        model_sell = XGBClassifier(n_estimators=120, max_depth=3, learning_rate=0.05, scale_pos_weight=poids_s_fin, random_state=42, eval_metric="logloss")
+        model_sell = XGBClassifier(n_estimators=120, max_depth=max_depth, learning_rate=0.05, scale_pos_weight=poids_s_fin, random_state=42, eval_metric="logloss")
         model_sell.fit(df_clean[features], df_clean["target_sell"])
         proba_vente_act = float(model_sell.predict_proba(derniere[features])[0, 1])
 
@@ -389,67 +408,91 @@ def executer_pipeline_ia(df_raw, api_fmp="", horizon=5, seuil=0.62, options=None
     if use_2_12 and df["MM2_SUP_MM12"].iloc[-1] == 0:
         proba_actuelle = min(proba_actuelle, 0.49)
     return df, proba_actuelle, cac_haussier
-def auto_optimiser_ia(df_raw, cle_actif, api_fmp="", options=None, max_essais=10, frais_pct=0.004):
+def evaluer_strategie(df_t, frais_pct):
+    wf = df_t.dropna(subset=["proba_ia"]).copy()
+    wf["ret_marche"] = wf["close"].pct_change().fillna(0)
+    wf["pos"] = wf["position_simulee"].shift(1).fillna(0)
+    wf["ret_net"] = (wf["pos"] * wf["ret_marche"]) - (wf["pos"].diff().abs().fillna(0) * (frais_pct / 2))
+    perf = float((1 + wf["ret_net"]).prod() - 1)
+    trades = wf[wf["pos"] != 0]
+    nb_trades = int((wf["signal"] == 1).sum())
+    win_rate = float((trades["ret_net"] > 0).mean()) if len(trades) > 0 else 0.0
+    gains = trades[trades["ret_net"] > 0]["ret_net"].sum()
+    pertes = abs(trades[trades["ret_net"] < 0]["ret_net"].sum())
+    profit_factor = float(gains / pertes) if pertes > 0 else (2.0 if gains > 0 else 0.0)
+    # Score anti-chance : exige au moins 4 trades et récompense Profit Factor + Win Rate
+    if nb_trades < 4:
+        score = -50.0 + nb_trades
+    else:
+        score = (perf * 100.0) + (win_rate * 45.0) + (min(profit_factor, 4.0) * 10.0)
+    return perf, win_rate, nb_trades, profit_factor, score
+
+def auto_optimiser_ia(df_raw, cle_actif, api_fmp="", options=None, frais_pct=0.004):
     if options is None:
         options = {}
     top3_precedent = charger_top3(cle_actif)
     historique_essais = []
     candidats_valides = []
 
-    grilles = [
-        {"horizon": 4, "seuil": 0.58, "mult_atr": 1.2, "mult_sl": 1.5, "mult_tp": 2.5},
-        {"horizon": 5, "seuil": 0.60, "mult_atr": 1.5, "mult_sl": 2.0, "mult_tp": 3.0},
-        {"horizon": 6, "seuil": 0.62, "mult_atr": 1.8, "mult_sl": 2.0, "mult_tp": 3.5},
-        {"horizon": 5, "seuil": 0.65, "mult_atr": 1.4, "mult_sl": 1.5, "mult_tp": 3.0},
-        {"horizon": 7, "seuil": 0.60, "mult_atr": 2.0, "mult_sl": 2.5, "mult_tp": 4.0},
-        {"horizon": 4, "seuil": 0.64, "mult_atr": 1.3, "mult_sl": 1.8, "mult_tp": 2.8},
-        {"horizon": 8, "seuil": 0.58, "mult_atr": 2.2, "mult_sl": 2.0, "mult_tp": 4.5},
-        {"horizon": 6, "seuil": 0.66, "mult_atr": 1.6, "mult_sl": 2.2, "mult_tp": 3.5},
-        {"horizon": 3, "seuil": 0.62, "mult_atr": 1.1, "mult_sl": 1.5, "mult_tp": 2.2},
-        {"horizon": 9, "seuil": 0.61, "mult_atr": 2.0, "mult_sl": 2.5, "mult_tp": 4.5},
+    # Passe 1 : Exploration large (incluant EMA et profondeur XGBoost)
+    grilles_p1 = [
+        {"horizon": 4, "seuil": 0.58, "mult_atr": 1.2, "mult_sl": 1.5, "mult_tp": 2.5, "ema_f": 2, "ema_s": 12, "max_depth": 3},
+        {"horizon": 5, "seuil": 0.60, "mult_atr": 1.5, "mult_sl": 2.0, "mult_tp": 3.0, "ema_f": 2, "ema_s": 12, "max_depth": 3},
+        {"horizon": 6, "seuil": 0.62, "mult_atr": 1.8, "mult_sl": 2.0, "mult_tp": 3.5, "ema_f": 3, "ema_s": 15, "max_depth": 4},
+        {"horizon": 5, "seuil": 0.65, "mult_atr": 1.4, "mult_sl": 1.5, "mult_tp": 3.0, "ema_f": 2, "ema_s": 10, "max_depth": 2},
+        {"horizon": 7, "seuil": 0.60, "mult_atr": 2.0, "mult_sl": 2.5, "mult_tp": 4.0, "ema_f": 4, "ema_s": 20, "max_depth": 3},
+        {"horizon": 4, "seuil": 0.64, "mult_atr": 1.3, "mult_sl": 1.8, "mult_tp": 2.8, "ema_f": 2, "ema_s": 12, "max_depth": 4},
+        {"horizon": 8, "seuil": 0.58, "mult_atr": 2.2, "mult_sl": 2.0, "mult_tp": 4.5, "ema_f": 5, "ema_s": 21, "max_depth": 3},
+        {"horizon": 6, "seuil": 0.66, "mult_atr": 1.6, "mult_sl": 2.2, "mult_tp": 3.5, "ema_f": 3, "ema_s": 14, "max_depth": 2},
     ]
     if top3_precedent:
-        best_old = top3_precedent[0]
-        grilles.insert(0, {"horizon": best_old["horizon"], "seuil": min(0.80, round(best_old["seuil"] + 0.02, 2)), "mult_atr": best_old["mult_atr"], "mult_sl": best_old["mult_sl"], "mult_tp": round(best_old["mult_tp"] + 0.5, 1)})
-        grilles.insert(1, {"horizon": max(2, best_old["horizon"] - 1), "seuil": best_old["seuil"], "mult_atr": round(best_old["mult_atr"] + 0.2, 1), "mult_sl": best_old["mult_sl"], "mult_tp": best_old["mult_tp"]})
+        b = top3_precedent[0]
+        grilles_p1.insert(0, {"horizon": b["horizon"], "seuil": b["seuil"], "mult_atr": b["mult_atr"], "mult_sl": b["mult_sl"], "mult_tp": b["mult_tp"], "ema_f": b.get("ema_f", 2), "ema_s": b.get("ema_s", 12), "max_depth": b.get("max_depth", 3)})
 
-    for idx, cfg in enumerate(grilles[:max_essais]):
-        opt_test = options.copy()
-        opt_test.update({"MODE_EXTREMUMS": True, "MULT_ATR": cfg["mult_atr"], "MULT_SL": cfg["mult_sl"], "MULT_TP": cfg["mult_tp"]})
-        df_t, proba_t, cac_t = executer_pipeline_ia(df_raw, api_fmp, horizon=cfg["horizon"], seuil=cfg["seuil"], options=opt_test)
+    meilleur_p1 = grilles_p1[0]
+    best_sc_p1 = -999.0
 
-        wf = df_t.dropna(subset=["proba_ia"]).copy()
-        wf["ret_marche"] = wf["close"].pct_change().fillna(0)
-        wf["pos"] = wf["position_simulee"].shift(1).fillna(0)
-        wf["ret_net"] = (wf["pos"] * wf["ret_marche"]) - (wf["pos"].diff().abs().fillna(0) * (frais_pct / 2))
-
-        perf = float((1 + wf["ret_net"]).prod() - 1)
-        trades = wf[wf["pos"] != 0]
-        nb_trades = int((wf["signal"] == 1).sum())
-        win_rate = float((trades["ret_net"] > 0).mean()) if len(trades) > 0 else 0.0
-        score = (perf * 100.0) + (win_rate * 50.0) if nb_trades >= 2 else -50.0
-
-        est_fige = (win_rate > 0.55) and (perf > 0) and (nb_trades >= 2)
-        statut = "🔒 FIGE (>55%)" if est_fige else ("Trop peu de trades" if nb_trades < 2 else "Rejete (<=55%)")
-
-        historique_essais.append({
-            "Cycle": idx + 1, "Horizon": cfg["horizon"], "Seuil (%)": int(cfg["seuil"] * 100),
-            "ATR Cible": cfg["mult_atr"], "SL/TP": f"{cfg['mult_sl']}/{cfg['mult_tp']}",
-            "Trades": nb_trades, "Win Rate": f"{win_rate:.1%}", "Rendement": f"{perf:+.2%}", "Statut": statut
-        })
-
-        if est_fige or score > 0:
-            candidats_valides.append({
-                "label": f"WR {win_rate:.1%} | Perf {perf:+.1%} (H:{cfg['horizon']}j, S:{int(cfg['seuil']*100)}%)",
-                "horizon": cfg["horizon"], "seuil": cfg["seuil"], "mult_atr": cfg["mult_atr"],
-                "mult_sl": cfg["mult_sl"], "mult_tp": cfg["mult_tp"],
-                "win_rate": round(win_rate * 100, 1), "perf": round(perf * 100, 2), "score": round(score, 2)
+    def tester_grille(liste_cfg, passe_nom):
+        nonlocal meilleur_p1, best_sc_p1
+        for cfg in liste_cfg:
+            opt_test = options.copy()
+            opt_test.update({"MODE_EXTREMUMS": True, "MULT_ATR": cfg["mult_atr"], "MULT_SL": cfg["mult_sl"], "MULT_TP": cfg["mult_tp"], "EMA_FAST": cfg["ema_f"], "EMA_SLOW": cfg["ema_s"], "MAX_DEPTH": cfg["max_depth"]})
+            df_t, _, _ = executer_pipeline_ia(df_raw, api_fmp, horizon=cfg["horizon"], seuil=cfg["seuil"], options=opt_test)
+            perf, wr, nb_tr, pf, sc = evaluer_strategie(df_t, frais_pct)
+            if sc > best_sc_p1:
+                best_sc_p1, meilleur_p1 = sc, cfg
+            est_fige = (wr > 0.55) and (perf > 0) and (nb_tr >= 4)
+            statut = "🔒 FIGE (>55%)" if est_fige else ("<4 trades" if nb_tr < 4 else "Rejete")
+            historique_essais.append({
+                "Passe": passe_nom, "H/Seuil": f"{cfg['horizon']}j / {int(cfg['seuil']*100)}%",
+                "EMA": f"{cfg['ema_f']}/{cfg['ema_s']}", "SL/TP": f"{cfg['mult_sl']}/{cfg['mult_tp']}",
+                "Trades": nb_tr, "Win Rate": f"{wr:.1%}", "PF": f"{pf:.2f}", "Rendement": f"{perf:+.2%}", "Statut": statut
             })
+            if est_fige or (sc > 0 and nb_tr >= 4):
+                candidats_valides.append({
+                    "label": f"WR {wr:.1%} | Perf {perf:+.1%} | {nb_tr} tr (H:{cfg['horizon']}j, S:{int(cfg['seuil']*100)}%)",
+                    "horizon": cfg["horizon"], "seuil": cfg["seuil"], "mult_atr": cfg["mult_atr"],
+                    "mult_sl": cfg["mult_sl"], "mult_tp": cfg["mult_tp"], "ema_f": cfg["ema_f"],
+                    "ema_s": cfg["ema_s"], "max_depth": cfg["max_depth"],
+                    "win_rate": round(wr * 100, 1), "perf": round(perf * 100, 2), "score": round(sc, 2)
+                })
+
+    tester_grille(grilles_p1, "1-Exploration")
+
+    # Passe 2 : Raffinement fin autour du meilleur candidat de la Passe 1
+    grilles_p2 = [
+        {**meilleur_p1, "seuil": min(0.82, round(meilleur_p1["seuil"] + 0.02, 2))},
+        {**meilleur_p1, "seuil": max(0.52, round(meilleur_p1["seuil"] - 0.02, 2))},
+        {**meilleur_p1, "mult_tp": round(meilleur_p1["mult_tp"] + 0.4, 1)},
+        {**meilleur_p1, "mult_sl": max(1.0, round(meilleur_p1["mult_sl"] - 0.3, 1))},
+        {**meilleur_p1, "horizon": min(12, meilleur_p1["horizon"] + 1)},
+    ]
+    tester_grille(grilles_p2, "2-Raffinement")
 
     top3_final = sauvegarder_top3(cle_actif, candidats_valides)
-    meilleur = top3_final[0] if top3_final else {"horizon": 5, "seuil": 0.62, "mult_atr": 1.5, "mult_sl": 2.0, "mult_tp": 3.0}
+    meilleur = top3_final[0] if top3_final else meilleur_p1
     opt_best = options.copy()
-    opt_best.update({"MODE_EXTREMUMS": True, "MULT_ATR": meilleur["mult_atr"], "MULT_SL": meilleur["mult_sl"], "MULT_TP": meilleur["mult_tp"]})
+    opt_best.update({"MODE_EXTREMUMS": True, "MULT_ATR": meilleur["mult_atr"], "MULT_SL": meilleur["mult_sl"], "MULT_TP": meilleur["mult_tp"], "EMA_FAST": meilleur.get("ema_f", 2), "EMA_SLOW": meilleur.get("ema_s", 12), "MAX_DEPTH": meilleur.get("max_depth", 3)})
     df_best, proba_best, cac_best = executer_pipeline_ia(df_raw, api_fmp, horizon=meilleur["horizon"], seuil=meilleur["seuil"], options=opt_best)
     return df_best, proba_best, cac_best, top3_final, pd.DataFrame(historique_essais)
 
