@@ -11,7 +11,7 @@ st.markdown(
     " [data-testid='stMain'] p, [data-testid='stMain'] li, [data-testid='stMain'] span, [data-testid='stMain'] div { color: #ffffff !important; }"
     " [data-testid='stSidebar'] p, [data-testid='stSidebar'] span, [data-testid='stSidebar'] label, [data-testid='stSidebar'] h2 { color: #111827 !important; }"
     " [data-testid='stMetricLabel'] { color: #9ca3af !important; }"
-    " [data-testid='stAlert'], [data-testid='stNotification'] { background-color: #1e293b !important; color: #ffffff !important; border: 1px solid #38bdf8 !important; }"
+    " [data-testid='stAlert'] p, [data-testid='stAlert'] div, [data-testid='stAlert'] span { color: #000000 !important; font-weight: 600 !important; }"
     " textarea, input, select { color: #111827 !important; }</style>",
     unsafe_allow_html=True,
 )
@@ -64,7 +64,7 @@ api_gemini = st.sidebar.text_input("Cle API Gemini", value=default_gemini, type=
 
 st.sidebar.header("2. Laboratoire IA (ON / OFF)")
 opt_reg = st.sidebar.toggle("Canal Regression (+/-1 et +/-2)", value=True)
-periode_reg = st.sidebar.slider("Periode Regression (jours)", 30, 250, 100)
+periode_reg = st.sidebar.slider("Periode Regression (jours)", 30, 1000, 100)
 opt_swing = st.sidebar.toggle("Detecteur Sommets / Creux (Swing)", value=True)
 sensibilite_swing = st.sidebar.slider("Sensibilite Creux / Sommets", 1, 10, 5)
 opt_mm2_12 = st.sidebar.toggle("Filtre Moyennes 2j / 12j", value=True)
@@ -113,7 +113,7 @@ with tab1:
         st.stop()
 
     df, proba_actuelle, cac_haussier = executer_pipeline_ia(df_raw, api_fmp, horizon, seuil_confiance, options_ia)
-    avis_brokers = recuperer_avis_brokers(symbole)
+    avis_brokers = recuperer_avis_brokers(symbole, api_fmp)
 
     if opt_cac and not cac_haussier:
         st.warning("🛡️ FILTRE CAC 40 ACTIF : L'indice ^FCHI est sous sa MM200. Achats IA stricts suspendus.")
@@ -142,7 +142,12 @@ with tab1:
         fig.add_trace(go.Scatter(x=creux["time"], y=creux["low"] * 0.97, mode="markers+text", name="CREUX", text=["CREUX"] * len(creux), textposition="bottom center", marker=dict(symbol="circle", size=11, color="#00E676", line=dict(color="#ffffff", width=1.5))))
         fig.add_trace(go.Scatter(x=sommets["time"], y=sommets["high"] * 1.03, mode="markers+text", name="SOMMET", text=["SOMMET"] * len(sommets), textposition="top center", marker=dict(symbol="circle", size=11, color="#FF1744", line=dict(color="#ffffff", width=1.5))))
 
-    fig.update_layout(template="plotly_dark", paper_bgcolor="#131722", plot_bgcolor="#131722", xaxis_rangeslider_visible=False, height=500, margin=dict(l=10, r=10, t=30, b=10))
+    # Affichage explicite de chaque mois sur l'axe horizontal
+    fig.update_layout(
+        template="plotly_dark", paper_bgcolor="#131722", plot_bgcolor="#131722",
+        xaxis_rangeslider_visible=False, height=520, margin=dict(l=10, r=10, t=30, b=50),
+        xaxis=dict(type="date", dtick="M1", tickformat="%b %Y", tickangle=-45, showgrid=True, gridcolor="#1f2937")
+    )
     st.plotly_chart(fig, use_container_width=True)
 
     test_wf = df.dropna(subset=["proba_ia"]).copy()
@@ -165,7 +170,7 @@ with tab1:
     c3.metric("Proba IA Aujourd'hui", f"{proba_actuelle:.1%}")
     c4.metric("Position PEA Conseillée", f"{nb_actions} actions ({nb_actions * dernier['close']:.0f} €)", f"SL: {sl:.2f} | TP: {tp:.2f}")
 
-    # Encadré Consensus des Brokers
+    st.markdown("### 🏦 Consensus des Analystes & Brokers")
     txt_brokers = "Consensus Brokers non disponible."
     if avis_brokers and avis_brokers.get("cible_moy"):
         c_moy = avis_brokers["cible_moy"]
@@ -175,8 +180,9 @@ with tab1:
         b2.metric("Objectif Moyen", f"{c_moy:.2f} €", f"{potentiel:+.1f}% vs cours")
         b3.metric("Objectif Bas", f"{avis_brokers['cible_basse']:.2f} €" if avis_brokers["cible_basse"] else "N/A")
         b4.metric("Objectif Haut", f"{avis_brokers['cible_haute']:.2f} €" if avis_brokers["cible_haute"] else "N/A")
-        txt_brokers = f"Avis Brokers: {avis_brokers['reco']} ({avis_brokers['nb']} analystes), Objectif moyen {c_moy:.2f}€ ({potentiel:+.1f}%), fourchette {avis_brokers['cible_basse']}€ - {avis_brokers['cible_haute']}€."
-
+        txt_brokers = f"Avis Brokers: {avis_brokers['reco']} ({avis_brokers['nb']} analystes), Objectif moyen {c_moy:.2f}€ ({potentiel:+.1f}%)."
+    else:
+        st.info("ℹ️ Aucun objectif de cours analyste publié pour ce titre.")
     if api_gemini:
         q_user = st.chat_input(f"Interroge Mini-WarrenAI sur {nom_complet}...")
         if q_user or st.session_state.auto_warren:
@@ -226,7 +232,6 @@ with tab2:
         st.info("👆 Clique sur la case à gauche d'une ligne du tableau pour afficher son graphique et l'avis automatique de Mini-WarrenAI dans le 1er onglet.")
         selection = st.dataframe(st.session_state.df_scan_res, use_container_width=True, on_select="rerun", selection_mode="single-row")
         if selection and len(selection.selection.rows) > 0:
-            ligne_idx = selection.selection.rows[0]
             ligne_idx = selection.selection.rows[0]
             ticker_choisi = st.session_state.df_scan_res.iloc[ligne_idx]["Ticker"]
             nom_choisi = st.session_state.df_scan_res.iloc[ligne_idx]["Entreprise"]
