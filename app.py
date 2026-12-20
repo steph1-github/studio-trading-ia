@@ -280,12 +280,32 @@ with tab2:
         for i, t in enumerate(tickers_scan):
             df_t = charger_avec_cache(t, api_fmp)
             if df_t is not None and len(df_t) > 100:
-                df_t, p_h, _ = executer_pipeline_ia(df_t, api_fmp, horizon, seuil_confiance, options_ia)
+                # Vérifie si un réglage Top 3 existe déjà pour cette action
+                top3_t = charger_top3(f"{t}_1d")
+                opt_t = options_ia.copy()
+                if top3_t:
+                    best_t = top3_t[0]
+                    h_t, s_t = best_t["horizon"], best_t["seuil"]
+                    sl_m, tp_m = best_t["mult_sl"], best_t["mult_tp"]
+                    opt_t.update({"MODE_EXTREMUMS": True, "MULT_ATR": best_t["mult_atr"], "MULT_SL": sl_m, "MULT_TP": tp_m})
+                    source_cfg = "🏆 Top 3"
+                else:
+                    h_t, s_t = horizon, seuil_confiance
+                    sl_m, tp_m = mult_sl, mult_tp
+                    source_cfg = "Curseurs"
+
+                df_t, p_h, _ = executer_pipeline_ia(df_t, api_fmp, h_t, s_t, opt_t)
                 d = df_t.iloc[-1]
-                sl_t, tp_t = d["close"] - mult_sl * d["ATR"], d["close"] + mult_tp * d["ATR"]
+                sl_t, tp_t = d["close"] - sl_m * d["ATR"], d["close"] + tp_m * d["ATR"]
                 swing_txt = "🟢 CREUX" if d.get("SWING_BUY", 0) == 1 else ("🔴 SOMMET" if d.get("SWING_SELL", 0) == 1 else "-")
-                res_list.append({"Ticker": t, "Entreprise": NOMS_SBF120.get(t, t), "Proba IA (%)": round(p_h * 100, 1), "ML RSI": round(d.get("ML_RSI", 50), 1), "Pivot": swing_txt, "Cours": round(d["close"], 2), "EMA 2/12": "🟢" if d["EMA_2"] > d["EMA_12"] else "🔴", "SL": round(sl_t, 2), "TP": round(tp_t, 2)})
-                if p_h >= seuil_confiance or (opt_swing and d.get("SWING_BUY", 0) == 1):
+                res_list.append({
+                    "Ticker": t, "Entreprise": NOMS_SBF120.get(t, t), "Reglage": source_cfg,
+                    "Proba IA (%)": round(p_h * 100, 1), "ML RSI": round(d.get("ML_RSI", 50), 1),
+                    "Pivot": swing_txt, "Cours": round(d["close"], 2),
+                    "EMA 2/12": "🟢" if d["EMA_2"] > d["EMA_12"] else "🔴",
+                    "SL": round(sl_t, 2), "TP": round(tp_t, 2)
+                })
+                if p_h >= s_t or (opt_swing and d.get("SWING_BUY", 0) == 1):
                     alertes_journal.append({"Ticker": t, "Prix": d["close"], "SL": sl_t, "TP": tp_t, "Proba": p_h})
             barre.progress((i + 1) / len(tickers_scan))
         if res_list:
@@ -304,25 +324,3 @@ with tab2:
             st.session_state.ticker_actif = ticker_choisi
             st.session_state.auto_warren = True
             st.success(f"✅ {nom_choisi} ({ticker_choisi}) chargé ! Cliquez sur l'onglet '📈 Analyse & Mini-WarrenAI' en haut à gauche.")
-
-with tab3:
-    st.subheader("📒 Suivi Réel des Alertes IA")
-    if opt_journal:
-        if st.button("🔄 Actualiser les résultats"):
-            df_journal = mettre_a_jour_journal(api_fmp)
-        elif os.path.exists(JOURNAL_FILE):
-            df_journal = pd.read_csv(JOURNAL_FILE)
-        else:
-            df_journal = pd.DataFrame()
-        if not df_journal.empty:
-            clos = df_journal[df_journal["Statut"] != "EN COURS"]
-            taux_reussite = (clos["Statut"] == "GAGNE (TP)").mean() if len(clos) > 0 else 0
-            j1, j2, j3 = st.columns(3)
-            j1.metric("Total Alertes", len(df_journal))
-            j2.metric("Trades Clotures", len(clos))
-            j3.metric("Win Rate Reel", f"{taux_reussite:.1%}")
-            st.dataframe(df_journal, use_container_width=True)
-        else:
-            st.info("Aucune alerte enregistrée.")
-    else:
-        st.warning("Active l'option 'Journal de suivi reel (CSV)' dans le menu de gauche.")
