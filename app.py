@@ -49,7 +49,7 @@ NOMS_SBF120 = {
     "VIV.PA": "Vivendi", "VK.PA": "Vallourec", "VRLA.PA": "Verallia", "WLN.PA": "Worldline"
 }
 SBF_120 = list(NOMS_SBF120.keys())
-vif "ticker_actif" not in st.session_state:
+if "ticker_actif" not in st.session_state:
     st.session_state.ticker_actif = "VK.PA"
 if "auto_warren" not in st.session_state:
     st.session_state.auto_warren = False
