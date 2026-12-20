@@ -17,7 +17,6 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-
 NOMS_SBF120 = {
     "AC.PA": "Accor", "ACA.PA": "Credit Agricole", "AF.PA": "Air France-KLM", "AI.PA": "Air Liquide",
     "AIR.PA": "Airbus", "ALD.PA": "Ayvens", "ALO.PA": "Alstom", "AM.PA": "Dassault Aviation",
@@ -51,7 +50,6 @@ NOMS_SBF120 = {
     "VIV.PA": "Vivendi", "VK.PA": "Vallourec", "VRLA.PA": "Verallia", "WLN.PA": "Worldline"
 }
 SBF_120 = list(NOMS_SBF120.keys())
-
 if "ticker_actif" not in st.session_state:
     st.session_state.ticker_actif = "VK.PA"
 if "auto_warren" not in st.session_state:
@@ -65,6 +63,14 @@ api_fmp = st.sidebar.text_input("Cle API FMP", value=default_fmp, type="password
 api_gemini = st.sidebar.text_input("Cle API Gemini", value=default_gemini, type="password")
 
 st.sidebar.header("2. Laboratoire IA (ON / OFF)")
+opt_ml_rsi = st.sidebar.toggle("ML RSI Lorentzian k-NN (Zeiierman)", value=True)
+if opt_ml_rsi:
+    ml_rsi_len = st.sidebar.slider("Base RSI Length (ML)", 5, 30, 14)
+    ml_k = st.sidebar.slider("Voisins k (Analog Count)", 3, 25, 8)
+    ml_mem = st.sidebar.slider("Memoire ML (bars)", 150, 1000, 500, step=50)
+else:
+    ml_rsi_len, ml_k, ml_mem = 14, 8, 500
+
 opt_reg = st.sidebar.toggle("Canal Regression (+/-1 et +/-2)", value=True)
 periode_reg = st.sidebar.slider("Periode Regression (jours)", 30, 1000, 100)
 opt_swing = st.sidebar.toggle("Detecteur Sommets / Creux (Swing)", value=True)
@@ -78,6 +84,7 @@ opt_meta = st.sidebar.toggle("Meta-Labeling (Double filtre)", value=False)
 opt_journal = st.sidebar.toggle("Journal de suivi reel (CSV)", value=True)
 
 options_ia = {
+    "USE_ML_RSI": opt_ml_rsi, "ML_RSI_LEN": ml_rsi_len, "ML_K": ml_k, "ML_MEM": ml_mem,
     "SWING_PIVOTS": opt_swing, "SENSIBILITE_SWING": sensibilite_swing,
     "CROISEMENT_2_12": opt_mm2_12, "MODE_PEA": opt_pea,
     "SQUEEZE_BOLLINGER": opt_squeeze, "TRIPLE_BARRIER": opt_triple,
@@ -93,12 +100,16 @@ frais_pct = st.sidebar.number_input("Frais + TTF (%)", value=0.40) / 100.0
 
 tab1, tab2, tab3 = st.tabs(["📈 Analyse & Mini-WarrenAI", "🔍 Scanner SBF 120", "📒 Journal de Performance Reelle"])
 with tab1:
-    col_s1, col_s2 = st.columns([2, 1])
+    col_s1, col_s2, col_s3 = st.columns([2, 1, 2])
     with col_s1:
         idx_def = SBF_120.index(st.session_state.ticker_actif) if st.session_state.ticker_actif in SBF_120 else 0
         choix_sbf = st.selectbox("Action SBF 120 :", SBF_120, index=idx_def, format_func=lambda x: f"{x} - {NOMS_SBF120.get(x, x)}")
     with col_s2:
-        ticker_libre = st.text_input("Ou autre ticker (ex: NVDA) :", "")
+        ticker_libre = st.text_input("Ou autre ticker :", "")
+    with col_s3:
+        tf_labels = {"15 min": "15m", "1 heure": "1h", "4 heures": "4h", "1 jour": "1d", "1 semaine": "1wk", "1 mois": "1mo"}
+        choix_tf = st.selectbox("Unite de temps :", list(tf_labels.keys()), index=3)
+        intervalle_choisi = tf_labels[choix_tf]
 
     if ticker_libre.strip():
         symbole = ticker_libre.strip().upper()
@@ -107,11 +118,11 @@ with tab1:
         st.session_state.ticker_actif = choix_sbf
 
     nom_complet = NOMS_SBF120.get(symbole, symbole)
-    st.subheader(f"📊 {nom_complet} ({symbole})")
+    st.subheader(f"📊 {nom_complet} ({symbole}) — {choix_tf}")
 
-    df_raw = charger_avec_cache(symbole, api_fmp)
-    if df_raw is None:
-        st.error(f"Ticker {symbole} introuvable.")
+    df_raw = charger_avec_cache(symbole, api_fmp, intervalle=intervalle_choisi)
+    if df_raw is None or len(df_raw) < 30:
+        st.error(f"Données insuffisantes pour {symbole} en {choix_tf}.")
         st.stop()
 
     df, proba_actuelle, cac_haussier = executer_pipeline_ia(df_raw, api_fmp, horizon, seuil_confiance, options_ia)
@@ -122,24 +133,23 @@ with tab1:
 
     fig = go.Figure()
     fig.add_trace(go.Candlestick(x=df["time"], open=df["open"], high=df["high"], low=df["low"], close=df["close"], name="Cours", increasing_line_color="#26a69a", decreasing_line_color="#ef5350"))
-    fig.add_trace(go.Scatter(x=df["time"], y=df["EMA_2"], mode="lines", name="EMA 2j", line=dict(color="#00E5FF", width=1.2)))
-    fig.add_trace(go.Scatter(x=df["time"], y=df["EMA_12"], mode="lines", name="EMA 12j", line=dict(color="#FFD600", width=1.5)))
-    fig.update_layout(
-        template="plotly_dark", paper_bgcolor="#131722", plot_bgcolor="#131722",
-        font=dict(color="#ffffff", size=12),
-        xaxis_rangeslider_visible=False, height=520, margin=dict(l=10, r=10, t=30, b=60),
-        xaxis=dict(type="date", dtick="M1", tickformat="%b %Y", tickangle=-45, tickfont=dict(color="#ffffff"), showgrid=True, gridcolor="#1f2937"),
-        yaxis=dict(tickfont=dict(color="#ffffff"), showgrid=True, gridcolor="#1f2937"),
-        legend=dict(font=dict(color="#ffffff"))
-    )
+    fig.add_trace(go.Scatter(x=df["time"], y=df["EMA_2"], mode="lines", name="EMA 2", line=dict(color="#00E5FF", width=1.2)))
+    fig.add_trace(go.Scatter(x=df["time"], y=df["EMA_12"], mode="lines", name="EMA 12", line=dict(color="#FFD600", width=1.5)))
+
+    if opt_ml_rsi and "ML_ST" in df.columns:
+        fig.add_trace(go.Scatter(x=df["time"], y=df["ML_ST"], mode="lines", name="ML Supertrend", line=dict(color="#3b82f6", width=1.8)))
+        ml_l = df[(df["ML_LONG"] == 1) & (df["ML_LONG"].shift(1) != 1)]
+        ml_s = df[(df["ML_SHORT"] == 1) & (df["ML_SHORT"].shift(1) != 1)]
+        fig.add_trace(go.Scatter(x=ml_l["time"], y=ml_l["low"] * 0.96, mode="markers+text", name="ML RSI Long (L)", text=["L"] * len(ml_l), textposition="bottom center", marker=dict(symbol="diamond", size=10, color="#00e676")))
+        fig.add_trace(go.Scatter(x=ml_s["time"], y=ml_s["high"] * 1.04, mode="markers+text", name="ML RSI Short (S)", text=["S"] * len(ml_s), textposition="top center", marker=dict(symbol="diamond", size=10, color="#ff1744")))
 
     if opt_reg:
         reg = calculer_regression_canaux(df, periode_reg)
-        fig.add_trace(go.Scatter(x=reg["times"], y=reg["mid"], mode="lines", name="Regression (Tendance)", line=dict(color="#ffffff", width=1.5, dash="dash")))
+        fig.add_trace(go.Scatter(x=reg["times"], y=reg["mid"], mode="lines", name="Regression", line=dict(color="#ffffff", width=1.5, dash="dash")))
         fig.add_trace(go.Scatter(x=reg["times"], y=reg["up1"], mode="lines", name="Hausse +1σ", line=dict(color="#ff9800", width=1, dash="dot")))
-        fig.add_trace(go.Scatter(x=reg["times"], y=reg["up2"], mode="lines", name="Hausse +2σ (Surachat)", line=dict(color="#ef5350", width=1.5)))
+        fig.add_trace(go.Scatter(x=reg["times"], y=reg["up2"], mode="lines", name="Hausse +2σ", line=dict(color="#ef5350", width=1.5)))
         fig.add_trace(go.Scatter(x=reg["times"], y=reg["dn1"], mode="lines", name="Baisse -1σ", line=dict(color="#4caf50", width=1, dash="dot")))
-        fig.add_trace(go.Scatter(x=reg["times"], y=reg["dn2"], mode="lines", name="Baisse -2σ (Survente)", line=dict(color="#00e676", width=1.5)))
+        fig.add_trace(go.Scatter(x=reg["times"], y=reg["dn2"], mode="lines", name="Baisse -2σ", line=dict(color="#00e676", width=1.5)))
 
     achats = df[df["signal"] == 1]
     ventes = df[df["signal"] == -1]
@@ -152,14 +162,33 @@ with tab1:
         fig.add_trace(go.Scatter(x=creux["time"], y=creux["low"] * 0.97, mode="markers+text", name="CREUX", text=["CREUX"] * len(creux), textposition="bottom center", marker=dict(symbol="circle", size=11, color="#00E676", line=dict(color="#ffffff", width=1.5))))
         fig.add_trace(go.Scatter(x=sommets["time"], y=sommets["high"] * 1.03, mode="markers+text", name="SOMMET", text=["SOMMET"] * len(sommets), textposition="top center", marker=dict(symbol="circle", size=11, color="#FF1744", line=dict(color="#ffffff", width=1.5))))
 
-    # Affichage explicite de chaque mois sur l'axe horizontal
+    if intervalle_choisi in ["15m", "1h", "4h"]:
+        axe_x = dict(type="category", nticks=15, tickangle=-45, tickfont=dict(color="#ffffff"), showgrid=True, gridcolor="#1f2937")
+    else:
+        axe_x = dict(type="date", dtick="M1" if intervalle_choisi == "1d" else "M3", tickformat="%b %Y", tickangle=-45, tickfont=dict(color="#ffffff"), showgrid=True, gridcolor="#1f2937")
+
     fig.update_layout(
         template="plotly_dark", paper_bgcolor="#131722", plot_bgcolor="#131722",
-        xaxis_rangeslider_visible=False, height=520, margin=dict(l=10, r=10, t=30, b=50),
-        xaxis=dict(type="date", dtick="M1", tickformat="%b %Y", tickangle=-45, showgrid=True, gridcolor="#1f2937")
+        font=dict(color="#ffffff", size=12),
+        xaxis_rangeslider_visible=False, height=500, margin=dict(l=10, r=10, t=30, b=60),
+        xaxis=axe_x, yaxis=dict(tickfont=dict(color="#ffffff"), showgrid=True, gridcolor="#1f2937"),
+        legend=dict(font=dict(color="#ffffff"))
     )
     st.plotly_chart(fig, use_container_width=True)
 
+    if opt_ml_rsi and "ML_RSI" in df.columns:
+        fig_rsi = go.Figure()
+        fig_rsi.add_trace(go.Scatter(x=df["time"], y=df["ML_RSI"], mode="lines", name="ML RSI (Lorentzian)", line=dict(color="#38bdf8", width=2)))
+        fig_rsi.add_trace(go.Scatter(x=df["time"], y=df["ML_RSI_SIG"], mode="lines", name="Signal Line (SMA 14)", line=dict(color="#e3b13a", width=1.5)))
+        fig_rsi.add_hline(y=70, line_dash="dash", line_color="#ef5350")
+        fig_rsi.add_hline(y=30, line_dash="dash", line_color="#26a69a")
+        fig_rsi.update_layout(
+            template="plotly_dark", paper_bgcolor="#131722", plot_bgcolor="#131722",
+            font=dict(color="#ffffff", size=11), height=220, margin=dict(l=10, r=10, t=20, b=40),
+            xaxis=axe_x, yaxis=dict(range=[0, 100], tickfont=dict(color="#ffffff"), showgrid=True, gridcolor="#1f2937"),
+            legend=dict(font=dict(color="#ffffff"))
+        )
+        st.plotly_chart(fig_rsi, use_container_width=True)
     test_wf = df.dropna(subset=["proba_ia"]).copy()
     test_wf["ret_marche"] = test_wf["close"].pct_change().fillna(0)
     test_wf["position"] = test_wf["position_simulee"].shift(1).fillna(0)
@@ -177,7 +206,7 @@ with tab1:
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("Rendement Net Walk-Forward", f"{perf_ia:.2%}")
     c2.metric("Win Rate Net", f"{win_rate:.1%}")
-    c3.metric("Proba IA Aujourd'hui", f"{proba_actuelle:.1%}")
+    c3.metric("Proba IA / ML RSI Conf", f"{proba_actuelle:.1%}", f"ML Conf: {dernier.get('ML_CONF', 0):.0f}%" if opt_ml_rsi else None)
     c4.metric("Position PEA Conseillée", f"{nb_actions} actions ({nb_actions * dernier['close']:.0f} €)", f"SL: {sl:.2f} | TP: {tp:.2f}")
 
     st.markdown("### 🏦 Consensus des Analystes & Brokers")
@@ -193,21 +222,21 @@ with tab1:
         txt_brokers = f"Avis Brokers: {avis_brokers['reco']} ({avis_brokers['nb']} analystes), Objectif moyen {c_moy:.2f}€ ({potentiel:+.1f}%)."
     else:
         st.info("ℹ️ Aucun objectif de cours analyste publié pour ce titre.")
+
     if api_gemini:
         q_user = st.chat_input(f"Interroge Mini-WarrenAI sur {nom_complet}...")
         if q_user or st.session_state.auto_warren:
-            question_finale = q_user if q_user else f"Fais-moi une analyse complète d'achat/vente sur {nom_complet} ({symbole}) en intégrant les avis brokers et les niveaux SL/TP."
+            question_finale = q_user if q_user else f"Fais-moi une analyse complète d'achat/vente sur {nom_complet} ({symbole}) en {choix_tf} en intégrant le ML RSI Lorentzian, les avis brokers et les niveaux SL/TP."
             st.session_state.auto_warren = False
             with st.chat_message("assistant"):
                 with st.spinner(f"Analyse de {nom_complet} par Mini-WarrenAI..."):
                     try:
                         client = genai.Client(api_key=api_gemini.strip())
-                        prompt = f"Analyse {nom_complet} ({symbole}) : Cours {dernier['close']:.2f}€, EMA2/12 {dernier['EMA_2']:.2f}/{dernier['EMA_12']:.2f}, RSI {dernier['RSI']:.1f}, Proba IA {proba_actuelle:.1%}, Creux {dernier.get('SWING_BUY', 0)}, Sommet {dernier.get('SWING_SELL', 0)}, {txt_brokers}, SL {sl:.2f}€, TP {tp:.2f}€. Question : {question_finale}"
+                        prompt = f"Analyse {nom_complet} ({symbole}, TF {choix_tf}) : Cours {dernier['close']:.2f}€, EMA2/12 {dernier['EMA_2']:.2f}/{dernier['EMA_12']:.2f}, ML RSI {dernier.get('ML_RSI', 50):.1f} (Conf {dernier.get('ML_CONF', 0):.0f}%), Proba IA {proba_actuelle:.1%}, Creux {dernier.get('SWING_BUY', 0)}, Sommet {dernier.get('SWING_SELL', 0)}, {txt_brokers}, SL {sl:.2f}€, TP {tp:.2f}€. Question : {question_finale}"
                         rep = client.models.generate_content(model="gemini-3.5-flash-lite", contents=prompt)
                         st.markdown(rep.text)
                     except Exception as e:
                         st.error(f"Détail Gemini : {e}")
-
 with tab2:
     mode_scan = st.radio("Périmètre du scan :", ["Top 20 CAC 40 (Rapide ~10s)", "Tout le SBF 120 (~45s)", "Liste personnalisée"], horizontal=True)
     if mode_scan == "Top 20 CAC 40 (Rapide ~10s)":
@@ -228,7 +257,7 @@ with tab2:
                 d = df_t.iloc[-1]
                 sl_t, tp_t = d["close"] - 2 * d["ATR"], d["close"] + 3 * d["ATR"]
                 swing_txt = "🟢 CREUX" if d.get("SWING_BUY", 0) == 1 else ("🔴 SOMMET" if d.get("SWING_SELL", 0) == 1 else "-")
-                res_list.append({"Ticker": t, "Entreprise": NOMS_SBF120.get(t, t), "Proba IA (%)": round(p_h * 100, 1), "Pivot": swing_txt, "Cours": round(d["close"], 2), "EMA 2/12": "🟢" if d["EMA_2"] > d["EMA_12"] else "🔴", "SL": round(sl_t, 2), "TP": round(tp_t, 2)})
+                res_list.append({"Ticker": t, "Entreprise": NOMS_SBF120.get(t, t), "Proba IA (%)": round(p_h * 100, 1), "ML RSI": round(d.get("ML_RSI", 50), 1), "Pivot": swing_txt, "Cours": round(d["close"], 2), "EMA 2/12": "🟢" if d["EMA_2"] > d["EMA_12"] else "🔴", "SL": round(sl_t, 2), "TP": round(tp_t, 2)})
                 if p_h >= seuil_confiance or (opt_swing and d.get("SWING_BUY", 0) == 1):
                     alertes_journal.append({"Ticker": t, "Prix": d["close"], "SL": sl_t, "TP": tp_t, "Proba": p_h})
             barre.progress((i + 1) / len(tickers_scan))
