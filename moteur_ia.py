@@ -42,6 +42,38 @@ def charger_avec_cache(symbol, api_fmp=""):
         return None
     return None
 
+def recuperer_avis_brokers(symbol):
+    domaine = "query2.finance" + ".yahoo.com"
+    url = f"https://{domaine}/v10/finance/quoteSummary/{symbol}"
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
+    try:
+        resp = requests.get(url, params={"modules": "financialData"}, headers=headers, timeout=10).json()
+        fd = resp["quoteSummary"]["result"][0]["financialData"]
+        reco = fd.get("recommendationKey", "N/A").replace("_", " ").upper()
+        cible_moy = fd.get("targetMeanPrice", {}).get("raw", None)
+        cible_haute = fd.get("targetHighPrice", {}).get("raw", None)
+        cible_basse = fd.get("targetLowPrice", {}).get("raw", None)
+        nb_analystes = fd.get("numberOfAnalystOpinions", {}).get("raw", 0)
+        return {"reco": reco, "cible_moy": cible_moy, "cible_haute": cible_haute, "cible_basse": cible_basse, "nb": nb_analystes}
+    except Exception:
+        return None
+
+def calculer_regression_canaux(df, periode=100):
+    n = min(len(df), int(periode))
+    y = df["close"].iloc[-n:].values
+    x = np.arange(n)
+    pente, ordonnee = np.polyfit(x, y, 1)
+    droite = pente * x + ordonnee
+    ecart_type = np.std(y - droite)
+    return {
+        "times": df["time"].iloc[-n:].values,
+        "mid": droite,
+        "up1": droite + 1.0 * ecart_type,
+        "up2": droite + 2.0 * ecart_type,
+        "dn1": droite - 1.0 * ecart_type,
+        "dn2": droite - 2.0 * ecart_type,
+    }
+
 def calculer_triple_barrier(df, horizon, mult_tp=3.0, mult_sl=2.0):
     targets = np.zeros(len(df))
     closes, highs, lows, atrs = df["close"].values, df["high"].values, df["low"].values, df["ATR"].values
@@ -78,12 +110,9 @@ def executer_pipeline_ia(df_raw, api_fmp="", horizon=5, seuil=0.62, options=None
     vol_mean = df["volume"].rolling(20).mean().replace(0, np.nan)
     df["VOL_RATIO"] = (df["volume"] / vol_mean).fillna(1.0)
 
-    # Réglage dynamique de la sensibilité (1 = très sélectif / grands cycles, 10 = très réactif / petits swings)
     sens = int(options.get("SENSIBILITE_SWING", 5))
-    fenetre = max(5, 32 - (sens * 2))      # De 30j (sens=1) à 12j (sens=10)
-    rsi_bas = 30 + (sens * 2)              # De 32 (sens=1) à 50 (sens=10)
-    rsi_haut = 72 - (sens * 2)             # De 70 (sens=1) à 52 (sens=10)
-
+    fenetre = max(5, 32 - (sens * 2))
+    rsi_bas, rsi_haut = 30 + (sens * 2), 72 - (sens * 2)
     min_f, max_f = df["low"].rolling(fenetre).min(), df["high"].rolling(fenetre).max()
     creux_recent = (df["low"].rolling(4).min() <= min_f * 1.015) & (df["RSI"].rolling(4).min() < rsi_bas)
     sommet_recent = (df["high"].rolling(4).max() >= max_f * 0.985) & (df["RSI"].rolling(4).max() > rsi_haut)
