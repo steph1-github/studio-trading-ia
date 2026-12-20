@@ -7,7 +7,6 @@ from moteur_ia import charger_avec_cache, executer_pipeline_ia, mettre_a_jour_jo
 
 st.set_page_config(layout="wide", page_title="Studio Trading IA SBF 120")
 st.markdown(
-    st.markdown(
     "<style>.stApp { background-color: #131722; color: #ffffff; }"
     " [data-testid='stMain'] p, [data-testid='stMain'] li, [data-testid='stMain'] span, [data-testid='stMain'] div { color: #ffffff !important; }"
     " [data-testid='stMetricDelta'] div, [data-testid='stMetricDelta'] span, [data-testid='stMetricDelta'] p, [data-testid='stMetricDelta'] svg { color: #000000 !important; fill: #000000 !important; font-weight: 700 !important; }"
