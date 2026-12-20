@@ -15,7 +15,7 @@ def date_paris():
     return datetime.now(ZoneInfo("Europe/Paris")).strftime("%Y-%m-%d")
 
 def charger_avec_cache(symbol, api_fmp=""):
-    fichier_cache = os.path.join(CACHE_DIR, f"{symbol.replace('^', 'IND_')}.parquet")
+    fichier_cache = os.path.join(CACHE_DIR, f"{symbol.replace('^', 'IND_')}_5y.parquet")
     aujourdhui = date_paris()
     if os.path.exists(fichier_cache):
         df_cache = pd.read_parquet(fichier_cache)
@@ -25,7 +25,7 @@ def charger_avec_cache(symbol, api_fmp=""):
     url = f"https://{domaine}/v8/finance/chart/{symbol}"
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
     try:
-        resp = requests.get(url, params={"range": "2y", "interval": "1d"}, headers=headers, timeout=15).json()
+        resp = requests.get(url, params={"range": "5y", "interval": "1d"}, headers=headers, timeout=15).json()
         result = resp["chart"]["result"][0]
         timestamps = result["timestamp"]
         quote = result["indicators"]["quote"][0]
@@ -42,21 +42,26 @@ def charger_avec_cache(symbol, api_fmp=""):
         return None
     return None
 
-def recuperer_avis_brokers(symbol):
-    domaine = "query2.finance" + ".yahoo.com"
-    url = f"https://{domaine}/v10/finance/quoteSummary/{symbol}"
-    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
+def recuperer_avis_brokers(symbol, api_fmp=""):
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
     try:
-        resp = requests.get(url, params={"modules": "financialData"}, headers=headers, timeout=10).json()
+        s = requests.Session()
+        s.get("https://yahoo.com", headers=headers, timeout=5)
+        crumb = s.get("https://yahoo.com", headers=headers, timeout=5).text
+        domaine = "query2.finance" + ".yahoo.com"
+        url = f"https://{domaine}/v10/finance/quoteSummary/{symbol}"
+        resp = s.get(url, params={"modules": "financialData", "crumb": crumb}, headers=headers, timeout=8).json()
         fd = resp["quoteSummary"]["result"][0]["financialData"]
         reco = fd.get("recommendationKey", "N/A").replace("_", " ").upper()
         cible_moy = fd.get("targetMeanPrice", {}).get("raw", None)
         cible_haute = fd.get("targetHighPrice", {}).get("raw", None)
         cible_basse = fd.get("targetLowPrice", {}).get("raw", None)
-        nb_analystes = fd.get("numberOfAnalystOpinions", {}).get("raw", 0)
-        return {"reco": reco, "cible_moy": cible_moy, "cible_haute": cible_haute, "cible_basse": cible_basse, "nb": nb_analystes}
+        nb = fd.get("numberOfAnalystOpinions", {}).get("raw", 0)
+        if cible_moy:
+            return {"reco": reco, "cible_moy": cible_moy, "cible_haute": cible_haute, "cible_basse": cible_basse, "nb": nb}
     except Exception:
-        return None
+        pass
+    return None
 
 def calculer_regression_canaux(df, periode=100):
     n = min(len(df), int(periode))
