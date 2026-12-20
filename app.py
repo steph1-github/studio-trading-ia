@@ -99,17 +99,20 @@ with tab1:
         if q_user:
             with st.chat_message("assistant"):
                 with st.spinner("Analyse en cours..."):
-                    client = genai.Client(api_key=api_gemini)
-                    prompt = f"Analyse quantitativement {symbole} (Cours: {dernier['close']:.2f}, EMA2j: {dernier['EMA_2']:.2f}, EMA12j: {dernier['EMA_12']:.2f}, RSI: {dernier['RSI']:.1f}, Proba IA: {proba_actuelle:.1%}, Perf Backtest Net: {perf_ia:.2%}, Mode PEA: {opt_pea}, CAC 40 haussier: {cac_haussier}, SL: {sl:.2f}, TP: {tp:.2f}). Question : {q_user}"
-                    rep = client.models.generate_content(model="gemini-2.5-flash", contents=prompt)
-                    st.markdown(rep.text)
+                    try:
+                        client = genai.Client(api_key=api_gemini.strip())
+                        prompt = f"Analyse quantitativement {symbole} (Cours: {dernier['close']:.2f}, EMA2j: {dernier['EMA_2']:.2f}, EMA12j: {dernier['EMA_12']:.2f}, RSI: {dernier['RSI']:.1f}, Proba IA: {proba_actuelle:.1%}, Perf Backtest Net: {perf_ia:.2%}, Mode PEA: {opt_pea}, CAC 40 haussier: {cac_haussier}, SL: {sl:.2f}, TP: {tp:.2f}). Question : {q_user}"
+                        rep = client.models.generate_content(model="gemini-2.5-flash", contents=prompt)
+                        st.markdown(rep.text)
+                    except Exception as e:
+                        st.error(f"Détail Gemini : {e}")
 
 with tab2:
     liste_tickers = st.text_area("Tickers à scanner :", "MC.PA, TTE.PA, AIR.PA, SAN.PA, OR.PA, BNP.PA, SU.PA, AI.PA, SAF.PA, DG.PA, VK.PA")
     if st.button("🚀 Lancer le Scanner avec les options actives"):
         tickers = [t.strip().upper() for t in liste_tickers.split(",") if t.strip()]
-        res_list = list()
-        alertes_journal = list()
+        res_list = []
+        alertes_journal = []
         barre = st.progress(0)
         for i, t in enumerate(tickers):
             df_t = charger_avec_cache(t, api_fmp)
