@@ -54,7 +54,7 @@ if "ticker_actif" not in st.session_state:
     st.session_state.ticker_actif = "VK.PA"
 if "auto_warren" not in st.session_state:
     st.session_state.auto_warren = False
-for k, v in [("cfg_h", 5), ("cfg_seuil", 62), ("cfg_atr", 1.5), ("cfg_sl", 2.0), ("cfg_tp", 3.0)]:
+for k, v in [("cfg_h", 5), ("cfg_seuil", 62), ("cfg_atr", 1.5), ("cfg_sl", 2.0), ("cfg_tp", 3.0), ("cfg_ema_f", 2), ("cfg_ema_s", 12), ("cfg_depth", 3)]:
     if k not in st.session_state:
         st.session_state[k] = v
 
@@ -65,50 +65,59 @@ if "pending_cfg" in st.session_state and st.session_state["pending_cfg"] is not 
     st.session_state["cfg_atr"] = float(p["mult_atr"])
     st.session_state["cfg_sl"] = float(p["mult_sl"])
     st.session_state["cfg_tp"] = float(p["mult_tp"])
+    st.session_state["cfg_ema_f"] = int(p.get("ema_f", 2))
+    st.session_state["cfg_ema_s"] = int(p.get("ema_s", 12))
+    st.session_state["cfg_depth"] = int(p.get("max_depth", 3))
 
 default_fmp = st.secrets.get("API_FMP", "") if hasattr(st, "secrets") else ""
 default_gemini = st.secrets.get("API_GEMINI", "") if hasattr(st, "secrets") else ""
 
-st.sidebar.header("1. Cles API")
+st.sidebar.header("1. Cles API & Affichage")
 api_fmp = st.sidebar.text_input("Cle API FMP", value=default_fmp, type="password")
 api_gemini = st.sidebar.text_input("Cle API Gemini", value=default_gemini, type="password")
-
-st.sidebar.header("2. Affichage Graphique")
 mode_epure = st.sidebar.toggle("🎯 Uniquement Points Achat / Vente", value=False)
 
-st.sidebar.header("3. Laboratoire IA (ON / OFF)")
+st.sidebar.header("2. Modules IA (ON / OFF)")
 opt_extremums = st.sidebar.toggle("IA Points Bas / Points Hauts", value=True)
-opt_ml_rsi = st.sidebar.toggle("ML RSI Lorentzian k-NN (Zeiierman)", value=True)
-if opt_ml_rsi:
-    ml_rsi_len = st.sidebar.slider("Base RSI Length (ML)", 5, 30, 14)
-    ml_k = st.sidebar.slider("Voisins k (Analog Count)", 3, 25, 8)
-    ml_mem = st.sidebar.slider("Memoire ML (bars)", 150, 1000, 500, step=50)
-else:
-    ml_rsi_len, ml_k, ml_mem = 14, 8, 500
-
+opt_ml_rsi = st.sidebar.toggle("ML RSI Lorentzian k-NN", value=True)
 opt_reg = st.sidebar.toggle("Canal Regression (+/-1 et +/-2)", value=True)
-periode_reg = st.sidebar.slider("Periode Regression (jours)", 30, 1000, 100)
-opt_swing = st.sidebar.toggle("Detecteur Sommets / Creux (Swing)", value=True)
-sensibilite_swing = st.sidebar.slider("Sensibilite Creux / Sommets", 1, 10, 5)
-opt_mm2_12 = st.sidebar.toggle("Filtre Moyennes 2j / 12j", value=True)
-opt_pea = st.sidebar.toggle("Mode PEA (Achat seul, sans Short)", value=True)
+opt_swing = st.sidebar.toggle("Detecteur Sommets / Creux", value=True)
+opt_mm2_12 = st.sidebar.toggle("Filtre Moyennes Mobiles", value=True)
+opt_pea = st.sidebar.toggle("Mode PEA (Achat seul)", value=True)
 opt_squeeze = st.sidebar.toggle("Detecteur Squeeze / Breakout", value=True)
 opt_triple = st.sidebar.toggle("Triple Barrier (TP avant SL)", value=True)
 opt_cac = st.sidebar.toggle("Filtre & Force Relative CAC 40", value=True)
 opt_meta = st.sidebar.toggle("Meta-Labeling (Double filtre)", value=False)
 opt_journal = st.sidebar.toggle("Journal de suivi reel (CSV)", value=True)
+st.sidebar.header("3. Curseurs d'Optimisation")
+with st.sidebar.expander("📈 Groupe A : Indicateurs & Canaux", expanded=False):
+    ema_fast = st.slider("EMA Rapide", 2, 20, key="cfg_ema_f")
+    ema_slow = st.slider("EMA Lente", 8, 60, key="cfg_ema_s")
+    rsi_len = st.slider("Periode RSI", 5, 30, 14)
+    atr_len = st.slider("Periode ATR", 7, 30, 14)
+    bb_len = st.slider("Periode Bollinger", 10, 50, 20)
+    bb_std = st.slider("Ecart-type Bollinger", 1.5, 3.0, 2.0, 0.1)
+    sensibilite_swing = st.slider("Sensibilite Creux / Sommets", 1, 10, 5)
+    periode_reg = st.slider("Periode Regression", 30, 1000, 100)
 
-st.sidebar.header("4. Reglages Stratégie & Risque")
-seuil_confiance = st.sidebar.slider("Seuil de confiance (%)", 50, 85, key="cfg_seuil") / 100.0
-horizon = st.sidebar.slider("Horizon (periodes)", 2, 12, key="cfg_h")
-mult_atr = st.sidebar.slider("Amplitude Point Bas/Haut (xATR)", 0.8, 3.0, step=0.1, key="cfg_atr")
-mult_sl = st.sidebar.slider("Stop-Loss (xATR)", 1.0, 4.0, step=0.1, key="cfg_sl")
-mult_tp = st.sidebar.slider("Take-Profit (xATR)", 1.5, 6.0, step=0.1, key="cfg_tp")
-capital = st.sidebar.number_input("Capital (€)", value=5000, step=500)
-risque_pct = st.sidebar.slider("Risque max / trade (%)", 0.5, 5.0, 1.0, 0.5)
-frais_pct = st.sidebar.number_input("Frais + TTF (%)", value=0.40) / 100.0
+with st.sidebar.expander("🧬 Groupe B : ML RSI Lorentzian", expanded=False):
+    ml_rsi_len = st.slider("Base RSI Length (ML)", 5, 30, 14)
+    ml_k = st.slider("Voisins k (Analog Count)", 3, 25, 8)
+    ml_mem = st.slider("Memoire ML (bars)", 150, 1000, 500, step=50)
+    st_mult = st.slider("Multiplicateur ML Supertrend", 0.8, 3.5, 1.5, 0.1)
 
-st.sidebar.header("5. Sauvegarde Top 3 (JSON)")
+with st.sidebar.expander("🧠 Groupe C : Cerveau IA & Risque", expanded=True):
+    seuil_confiance = st.slider("Seuil de confiance (%)", 50, 85, key="cfg_seuil") / 100.0
+    horizon = st.slider("Horizon (periodes)", 2, 12, key="cfg_h")
+    mult_atr = st.slider("Amplitude Point Bas/Haut (xATR)", 0.8, 3.0, step=0.1, key="cfg_atr")
+    mult_sl = st.slider("Stop-Loss (xATR)", 1.0, 4.0, step=0.1, key="cfg_sl")
+    mult_tp = st.slider("Take-Profit (xATR)", 1.5, 6.0, step=0.1, key="cfg_tp")
+    max_depth = st.slider("Profondeur Arbre XGBoost", 2, 6, key="cfg_depth")
+    capital = st.number_input("Capital (€)", value=5000, step=500)
+    risque_pct = st.slider("Risque max / trade (%)", 0.5, 5.0, 1.0, 0.5)
+    frais_pct = st.number_input("Frais + TTF (%)", value=0.40) / 100.0
+
+st.sidebar.header("4. Sauvegarde Top 3 (JSON)")
 if os.path.exists("top3_reglages.json"):
     with open("top3_reglages.json", "r", encoding="utf-8") as f_top:
         st.sidebar.download_button("⬇️ Exporter Top 3 (JSON)", data=f_top.read(), file_name="top3_reglages.json", mime="application/json")
@@ -120,6 +129,8 @@ if fichier_import is not None:
 
 options_ia = {
     "MODE_EXTREMUMS": opt_extremums, "MULT_ATR": mult_atr, "MULT_SL": mult_sl, "MULT_TP": mult_tp,
+    "EMA_FAST": ema_fast, "EMA_SLOW": ema_slow, "RSI_LEN": rsi_len, "ATR_LEN": atr_len,
+    "BB_LEN": bb_len, "BB_STD": bb_std, "ST_MULT": st_mult, "MAX_DEPTH": max_depth, "PERIODE_REG": periode_reg,
     "USE_ML_RSI": opt_ml_rsi, "ML_RSI_LEN": ml_rsi_len, "ML_K": ml_k, "ML_MEM": ml_mem,
     "SWING_PIVOTS": opt_swing, "SENSIBILITE_SWING": sensibilite_swing,
     "CROISEMENT_2_12": opt_mm2_12, "MODE_PEA": opt_pea,
@@ -127,7 +138,7 @@ options_ia = {
     "FILTRE_CAC40": opt_cac, "META_LABELING": opt_meta,
 }
 
-tab1, tab2, tab3 = st.tabs(["📈 Analyse & Mini-WarrenAI", "🔍 Scanner SBF 120", "📒 Journal de Performance Reelle"])
+tab1, tab2, tab3 = st.tabs(["📈 Analyse & Mini-WarrenAI", "🔍 Scanner & Radar IA", "📒 Journal de Performance Reelle"])
 with tab1:
     col_s1, col_s2, col_s3 = st.columns([2, 1, 2])
     with col_s1:
@@ -152,9 +163,9 @@ with tab1:
     top3_liste = charger_top3(cle_actif)
     c_opt1, c_opt2, c_opt3 = st.columns([2, 2, 2])
     with c_opt1:
-        if st.button("🧠 Auto-Optimiser IA (Figer >55% & Top 3)"):
-            with st.spinner("Recherche et amélioration sur les 3 meilleurs réglages..."):
-                _, _, _, top3_liste, df_log = auto_optimiser_ia(df_raw, cle_actif, api_fmp, options=options_ia, max_essais=10, frais_pct=frais_pct)
+        if st.button("🧠 Auto-Optimiser IA v2 (2 Passes & Top 3)"):
+            with st.spinner("Exploration large + Raffinement fin (Score Anti-Chance)..."):
+                _, _, _, top3_liste, df_log = auto_optimiser_ia(df_raw, cle_actif, api_fmp, options=options_ia, frais_pct=frais_pct)
                 st.session_state["df_log_opt"] = df_log
             if top3_liste:
                 st.session_state["pending_cfg"] = top3_liste[0]
@@ -174,23 +185,51 @@ with tab1:
             wf_t["ret_n"] = (wf_t["pos"] * wf_t["ret_m"]) - (wf_t["pos"].diff().abs().fillna(0) * (frais_pct / 2))
             p_m = float((1 + wf_t["ret_n"]).prod() - 1)
             tr_m = wf_t[wf_t["pos"] != 0]
+            nb_m = int((wf_t["signal"] == 1).sum())
             wr_m = float((tr_m["ret_n"] > 0).mean()) if len(tr_m) > 0 else 0.0
-            sc_m = (p_m * 100.0) + (wr_m * 50.0)
-            sauvegarder_top3(cle_actif, [{"label": f"Perso WR {wr_m:.1%} | Perf {p_m:+.1%} (H:{horizon}j, S:{int(seuil_confiance*100)}%)", "horizon": horizon, "seuil": seuil_confiance, "mult_atr": mult_atr, "mult_sl": mult_sl, "mult_tp": mult_tp, "win_rate": round(wr_m*100, 1), "perf": round(p_m*100, 2), "score": round(sc_m, 2)}])
+            sc_m = (p_m * 100.0) + (wr_m * 45.0)
+            sauvegarder_top3(cle_actif, [{"label": f"Perso WR {wr_m:.1%} | Perf {p_m:+.1%} | {nb_m} tr (H:{horizon}j)", "horizon": horizon, "seuil": seuil_confiance, "mult_atr": mult_atr, "mult_sl": mult_sl, "mult_tp": mult_tp, "ema_f": ema_fast, "ema_s": ema_slow, "max_depth": max_depth, "win_rate": round(wr_m*100, 1), "perf": round(p_m*100, 2), "score": round(sc_m, 2)}])
             st.success("✅ Tes réglages manuels ont été enregistrés dans le Top 3 !")
+
     if "df_log_opt" in st.session_state and not st.session_state["df_log_opt"].empty:
-        with st.expander("📋 Journal d'auto-amélioration de l'IA", expanded=False):
+        with st.expander("📋 Journal d'auto-amélioration v2 (Exploration & Raffinement)", expanded=False):
             st.dataframe(st.session_state["df_log_opt"], use_container_width=True)
 
     df, proba_actuelle, cac_haussier = executer_pipeline_ia(df_raw, api_fmp, horizon, seuil_confiance, options_ia)
     avis_brokers = recuperer_avis_brokers(symbole, api_fmp)
+    dernier = df.iloc[-1]
+    dist_sl = mult_sl * dernier["ATR"]
+    sl, tp = dernier["close"] - dist_sl, dernier["close"] + (mult_tp * dernier["ATR"])
+    nb_actions = int((capital * (risque_pct / 100.0)) // dist_sl) if dist_sl > 0 else 0
+    proba_vente_now = float(dernier.get("proba_vente", 0.0))
+    ratio_rr = round(mult_tp / max(0.1, mult_sl), 2)
+
+    feux_verts = []
+    if proba_actuelle >= seuil_confiance:
+        feux_verts.append(f"Proba Point Bas {proba_actuelle:.0%}")
+    if dernier.get("ML_BIAS", 0) == 1 and dernier.get("ML_CONF", 0) >= 50:
+        feux_verts.append(f"ML RSI Haussier ({dernier.get('ML_CONF', 0):.0f}%)")
+    if dernier.get("REG_ZSCORE", 0) <= -1.0 or dernier.get("SWING_BUY", 0) == 1:
+        feux_verts.append("Zone Basse / Creux détecté")
+    if top3_liste and top3_liste[0].get("win_rate", 0) > 55:
+        feux_verts.append(f"Stratégie Top 3 ({top3_liste[0]['win_rate']}%)")
+
+    if len(feux_verts) >= 2 and proba_actuelle >= seuil_confiance:
+        st.success(
+            f"🎯 **PROPOSITION DE TRADE IA ({len(feux_verts)} Feux Verts : {', '.join(feux_verts)})**\n\n"
+            f"* **Action :** Achat Point Bas sur **{nom_complet} ({symbole})** à **{dernier['close']:.2f} €**\n"
+            f"* **Stop-Loss :** **{sl:.2f} €** ({(sl/dernier['close']-1)*100:.1f}%) | **Take-Profit :** **{tp:.2f} €** (+{(tp/dernier['close']-1)*100:.1f}%) | **Ratio Gain/Risque :** **{ratio_rr}x**\n"
+            f"* **Taille PEA Conseillée :** **{nb_actions} actions** (soit **{nb_actions * dernier['close']:.0f} €**, risque max **{capital * risque_pct / 100:.0f} €**)"
+        )
+    elif proba_vente_now >= seuil_confiance:
+        st.warning(f"⚠️ **ALERTE PRISE DE PROFIT / POINT HAUT ({proba_vente_now:.0%}) :** L'IA détecte un sommet potentiel sur **{nom_complet}** autour de **{dernier['close']:.2f} €**.")
 
     fig = go.Figure()
     fig.add_trace(go.Candlestick(x=df["time"], open=df["open"], high=df["high"], low=df["low"], close=df["close"], name="Cours", increasing_line_color="#26a69a", decreasing_line_color="#ef5350"))
 
     if not mode_epure:
-        fig.add_trace(go.Scatter(x=df["time"], y=df["EMA_2"], mode="lines", name="EMA 2", line=dict(color="#00E5FF", width=1.2)))
-        fig.add_trace(go.Scatter(x=df["time"], y=df["EMA_12"], mode="lines", name="EMA 12", line=dict(color="#FFD600", width=1.5)))
+        fig.add_trace(go.Scatter(x=df["time"], y=df["EMA_2"], mode="lines", name=f"EMA {ema_fast}", line=dict(color="#00E5FF", width=1.2)))
+        fig.add_trace(go.Scatter(x=df["time"], y=df["EMA_12"], mode="lines", name=f"EMA {ema_slow}", line=dict(color="#FFD600", width=1.5)))
         if opt_ml_rsi and "ML_ST" in df.columns:
             fig.add_trace(go.Scatter(x=df["time"], y=df["ML_ST"], mode="lines", name="ML Supertrend", line=dict(color="#3b82f6", width=1.8)))
         if opt_reg:
@@ -209,7 +248,6 @@ with tab1:
     ventes = df[df["signal"] == -1]
     fig.add_trace(go.Scatter(x=achats["time"], y=achats["low"] * 0.985, mode="markers+text", name="ACHAT IA", text=["ACHAT"] * len(achats), textposition="bottom center", marker=dict(symbol="triangle-up", size=14, color="#00e676", line=dict(color="#ffffff", width=1))))
     fig.add_trace(go.Scatter(x=ventes["time"], y=ventes["high"] * 1.015, mode="markers+text", name="VENTE IA", text=["VENTE"] * len(ventes), textposition="top center", marker=dict(symbol="triangle-down", size=14, color="#ff1744", line=dict(color="#ffffff", width=1))))
-
     axe_x = dict(type="category", nticks=15, tickangle=-45, tickfont=dict(color="#ffffff"), showgrid=True, gridcolor="#1f2937") if intervalle_choisi in ["15m", "1h", "4h"] else dict(type="date", dtick="M1" if intervalle_choisi == "1d" else "M3", tickformat="%b %Y", tickangle=-45, tickfont=dict(color="#ffffff"), showgrid=True, gridcolor="#1f2937")
     fig.update_layout(template="plotly_dark", paper_bgcolor="#131722", plot_bgcolor="#131722", font=dict(color="#ffffff", size=12), xaxis_rangeslider_visible=False, height=500, margin=dict(l=10, r=10, t=30, b=60), xaxis=axe_x, yaxis=dict(tickfont=dict(color="#ffffff"), showgrid=True, gridcolor="#1f2937"), legend=dict(font=dict(color="#ffffff")))
     st.plotly_chart(fig, use_container_width=True)
@@ -222,6 +260,7 @@ with tab1:
         fig_rsi.add_hline(y=30, line_dash="dash", line_color="#26a69a")
         fig_rsi.update_layout(template="plotly_dark", paper_bgcolor="#131722", plot_bgcolor="#131722", font=dict(color="#ffffff", size=11), height=220, margin=dict(l=10, r=10, t=20, b=40), xaxis=axe_x, yaxis=dict(range=[0, 100], tickfont=dict(color="#ffffff"), showgrid=True, gridcolor="#1f2937"), legend=dict(font=dict(color="#ffffff")))
         st.plotly_chart(fig_rsi, use_container_width=True)
+
     test_wf = df.dropna(subset=["proba_ia"]).copy()
     test_wf["ret_marche"] = test_wf["close"].pct_change().fillna(0)
     test_wf["position"] = test_wf["position_simulee"].shift(1).fillna(0)
@@ -230,12 +269,6 @@ with tab1:
     perf_ia = (1 + test_wf["ret_net"]).prod() - 1
     trades = test_wf[test_wf["position"] != 0]
     win_rate = (trades["ret_net"] > 0).mean() if len(trades) > 0 else 0
-
-    dernier = df.iloc[-1]
-    dist_sl = mult_sl * dernier["ATR"]
-    sl, tp = dernier["close"] - dist_sl, dernier["close"] + (mult_tp * dernier["ATR"])
-    nb_actions = int((capital * (risque_pct / 100.0)) // dist_sl) if dist_sl > 0 else 0
-    proba_vente_now = float(dernier.get("proba_vente", 0.0))
 
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("Rendement Net Walk-Forward", f"{perf_ia:.2%}", f"Win Rate: {win_rate:.1%}")
@@ -266,7 +299,7 @@ with tab1:
                 with st.spinner(f"Analyse de {nom_complet} par Mini-WarrenAI..."):
                     try:
                         client = genai.Client(api_key=api_gemini.strip())
-                        prompt = f"Analyse {nom_complet} ({symbole}, TF {choix_tf}) : Cours {dernier['close']:.2f}€, Proba Point Bas (Achat) {proba_actuelle:.1%}, Proba Point Haut (Vente) {proba_vente_now:.1%}, EMA2/12 {dernier['EMA_2']:.2f}/{dernier['EMA_12']:.2f}, ML RSI {dernier.get('ML_RSI', 50):.1f} (Conf {dernier.get('ML_CONF', 0):.0f}%), {txt_brokers}, SL {sl:.2f}€, TP {tp:.2f}€. Question : {question_finale}"
+                        prompt = f"Analyse {nom_complet} ({symbole}, TF {choix_tf}) : Cours {dernier['close']:.2f}€, Proba Point Bas (Achat) {proba_actuelle:.1%}, Proba Point Haut (Vente) {proba_vente_now:.1%}, EMA {ema_fast}/{ema_slow} {dernier['EMA_2']:.2f}/{dernier['EMA_12']:.2f}, ML RSI {dernier.get('ML_RSI', 50):.1f} (Conf {dernier.get('ML_CONF', 0):.0f}%), {txt_brokers}, SL {sl:.2f}€, TP {tp:.2f}€. Question : {question_finale}"
                         rep = client.models.generate_content(model="gemini-3.5-flash-lite", contents=prompt)
                         st.markdown(rep.text)
                     except Exception as e:
@@ -281,8 +314,21 @@ with tab2:
         txt_perso = st.text_area("Tickers séparés par des virgules :", "VK.PA, MC.PA, TTE.PA, NVDA")
         tickers_scan = [t.strip().upper() for t in txt_perso.split(",") if t.strip()]
 
-    if st.button(f"🚀 Lancer le Scanner ({len(tickers_scan)} actions)"):
-        res_list, alertes_journal = list(), list()
+    col_sc1, col_sc2 = st.columns([1, 1])
+    lancer_scan = col_sc1.button(f"🚀 Lancer le Scanner & Radar ({len(tickers_scan)} actions)")
+    lancer_batch_opt = col_sc2.button(f"⚡ Auto-Optimiser Top 3 sur toute la liste ({len(tickers_scan)} actions)")
+
+    if lancer_batch_opt:
+        barre_b = st.progress(0)
+        for i, t in enumerate(tickers_scan):
+            df_t = charger_avec_cache(t, api_fmp)
+            if df_t is not None and len(df_t) > 100:
+                auto_optimiser_ia(df_t, f"{t}_1d", api_fmp, options=options_ia, frais_pct=frais_pct)
+            barre_b.progress((i + 1) / len(tickers_scan))
+        st.success("✅ Auto-optimisation groupée terminée ! Tous les Top 3 ont été mis à jour.")
+
+    if lancer_scan:
+        res_list, alertes_journal, propositions_radar = list(), list(), list()
         barre = st.progress(0)
         for i, t in enumerate(tickers_scan):
             df_t = charger_avec_cache(t, api_fmp)
@@ -291,13 +337,11 @@ with tab2:
                 opt_t = options_ia.copy()
                 if top3_t:
                     best_t = top3_t[0]
-                    h_t, s_t = best_t["horizon"], best_t["seuil"]
-                    sl_m, tp_m = best_t["mult_sl"], best_t["mult_tp"]
-                    opt_t.update({"MODE_EXTREMUMS": True, "MULT_ATR": best_t["mult_atr"], "MULT_SL": sl_m, "MULT_TP": tp_m})
-                    source_cfg = "🏆 Top 3"
+                    h_t, s_t, sl_m, tp_m = best_t["horizon"], best_t["seuil"], best_t["mult_sl"], best_t["mult_tp"]
+                    opt_t.update({"MODE_EXTREMUMS": True, "MULT_ATR": best_t["mult_atr"], "MULT_SL": sl_m, "MULT_TP": tp_m, "EMA_FAST": best_t.get("ema_f", 2), "EMA_SLOW": best_t.get("ema_s", 12), "MAX_DEPTH": best_t.get("max_depth", 3)})
+                    source_cfg = f"🏆 Top 3 ({best_t['win_rate']}%)"
                 else:
-                    h_t, s_t = horizon, seuil_confiance
-                    sl_m, tp_m = mult_sl, mult_tp
+                    h_t, s_t, sl_m, tp_m = horizon, seuil_confiance, mult_sl, mult_tp
                     source_cfg = "Curseurs"
 
                 df_t, p_h, _ = executer_pipeline_ia(df_t, api_fmp, h_t, s_t, opt_t)
@@ -308,20 +352,34 @@ with tab2:
                     "Ticker": t, "Entreprise": NOMS_SBF120.get(t, t), "Reglage": source_cfg,
                     "Proba IA (%)": round(p_h * 100, 1), "ML RSI": round(d.get("ML_RSI", 50), 1),
                     "Pivot": swing_txt, "Cours": round(d["close"], 2),
-                    "EMA 2/12": "🟢" if d["EMA_2"] > d["EMA_12"] else "🔴",
+                    "EMA": "🟢" if d["EMA_2"] > d["EMA_12"] else "🔴",
                     "SL": round(sl_t, 2), "TP": round(tp_t, 2)
                 })
-                if p_h >= s_t or (opt_swing and d.get("SWING_BUY", 0) == 1):
+                if p_h >= s_t:
+                    nb_act_t = int((capital * (risque_pct / 100.0)) // max(0.01, sl_m * d["ATR"]))
+                    propositions_radar.append({
+                        "Ticker": t, "Entreprise": NOMS_SBF120.get(t, t), "Proba": p_h,
+                        "Cours": d["close"], "SL": sl_t, "TP": tp_t, "RR": round(tp_m / max(0.1, sl_m), 2),
+                        "Actions": nb_act_t, "Source": source_cfg
+                    })
                     alertes_journal.append({"Ticker": t, "Prix": d["close"], "SL": sl_t, "TP": tp_t, "Proba": p_h})
             barre.progress((i + 1) / len(tickers_scan))
         if res_list:
-            st.session_state.df_scan_res = pd.DataFrame(res_list).sort_values(by=["Pivot", "Proba IA (%)"], ascending=[False, False]).reset_index(drop=True)
+            st.session_state.df_scan_res = pd.DataFrame(res_list).sort_values(by=["Proba IA (%)"], ascending=False).reset_index(drop=True)
+            st.session_state.propositions_radar = propositions_radar
             if opt_journal and alertes_journal:
                 mettre_a_jour_journal(api_fmp, alertes_journal)
-                st.success(f"📒 {len(alertes_journal)} opportunité(s) enregistrée(s) dans le Journal !")
+    if "propositions_radar" in st.session_state and st.session_state.propositions_radar:
+        st.markdown("### 🎯 Propositions de Trades IA Détectées")
+        for prop in st.session_state.propositions_radar:
+            st.success(
+                f"**{prop['Entreprise']} ({prop['Ticker']})** — Confiance IA : **{prop['Proba']:.1%}** ({prop['Source']}) | "
+                f"Entrée : **{prop['Cours']:.2f} €** | SL : **{prop['SL']:.2f} €** | TP : **{prop['TP']:.2f} €** (R/R : **{prop['RR']}x**) | "
+                f"Position PEA : **{prop['Actions']} actions** ({prop['Actions'] * prop['Cours']:.0f} €)"
+            )
 
     if "df_scan_res" in st.session_state and not st.session_state.df_scan_res.empty:
-        st.info("👆 Clique sur la case à gauche d'une ligne du tableau pour afficher son graphique et l'avis automatique de Mini-WarrenAI dans le 1er onglet.")
+        st.info("👆 Clique sur la case à gauche d'une ligne pour ouvrir son graphique et ses réglages dans le 1er onglet.")
         selection = st.dataframe(st.session_state.df_scan_res, use_container_width=True, on_select="rerun", selection_mode="single-row")
         if selection and len(selection.selection.rows) > 0:
             ligne_idx = selection.selection.rows[0]
