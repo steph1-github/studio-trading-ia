@@ -16,20 +16,44 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-SBF_120 = [
-    "AC.PA", "ACA.PA", "AF.PA", "AI.PA", "AIR.PA", "ALD.PA", "ALO.PA", "AM.PA", "AMUN.PA", "APAM.PA",
-    "ARG.PA", "ATE.PA", "ATO.PA", "AKE.PA", "BVI.PA", "BB.PA", "BEN.PA", "BIM.PA", "BNP.PA", "BOL.PA",
-    "CA.PA", "CAP.PA", "CARM.PA", "CO.PA", "COFA.PA", "COV.PA", "CS.PA", "DBG.PA", "DEC.PA", "DG.PA",
-    "DSY.PA", "EDEN.PA", "EL.PA", "ELIOR.PA", "ELIS.PA", "EN.PA", "ENGI.PA", "ERA.PA", "ERF.PA", "ETL.PA",
-    "EUR.PA", "FDJ.PA", "FGR.PA", "FNAC.PA", "FR.PA", "FRVIA.PA", "GFC.PA", "GET.PA", "GLE.PA", "GTT.PA",
-    "HO.PA", "ICAD.PA", "IDP.PA", "ILD.PA", "IMB.PA", "INF.PA", "IPN.PA", "IPS.PA", "JCQ.PA", "KER.PA",
-    "LI.PA", "LR.PA", "LSS.PA", "MC.PA", "MDM.PA", "MF.PA", "MGIC.PA", "ML.PA", "MMT.PA", "MRN.PA",
-    "MT.AS", "NEX.PA", "NK.PA", "NXI.PA", "OPM.PA", "OR.PA", "ORA.PA", "ORP.PA", "PARP.PA", "PEUG.PA",
-    "PHARM.PA", "PLX.PA", "POM.PA", "PUB.PA", "RCO.PA", "RNO.PA", "RI.PA", "RMS.PA", "RUI.PA", "RXL.PA",
-    "SAF.PA", "SAN.PA", "SBT.PA", "SCR.PA", "SDG.PA", "SEB.PA", "SESG.PA", "SGO.PA", "SK.PA", "SOI.PA",
-    "SOP.PA", "SPIE.PA", "STLAP.PA", "STMPA.PA", "SU.PA", "SW.PA", "TE.PA", "TEP.PA", "TFI.PA", "TRI.PA",
-    "TTE.PA", "UBI.PA", "URW.PA", "VCT.PA", "VIE.PA", "VIRP.PA", "VIV.PA", "VK.PA", "VRLA.PA", "WLN.PA"
-]
+NOMS_SBF120 = {
+    "AC.PA": "Accor", "ACA.PA": "Credit Agricole", "AF.PA": "Air France-KLM", "AI.PA": "Air Liquide",
+    "AIR.PA": "Airbus", "ALD.PA": "Ayvens", "ALO.PA": "Alstom", "AM.PA": "Dassault Aviation",
+    "AMUN.PA": "Amundi", "APAM.PA": "Aperam", "ARG.PA": "Argan", "ATE.PA": "Alten",
+    "ATO.PA": "Atos", "AKE.PA": "Arkema", "BVI.PA": "Bureau Veritas", "BB.PA": "BIC",
+    "BEN.PA": "Beneteau", "BIM.PA": "BioMerieux", "BNP.PA": "BNP Paribas", "BOL.PA": "Bollore",
+    "CA.PA": "Carrefour", "CAP.PA": "Capgemini", "CARM.PA": "Carmila", "CO.PA": "Casino",
+    "COFA.PA": "Coface", "COV.PA": "Covivio", "CS.PA": "AXA", "DBG.PA": "Derichebourg",
+    "DEC.PA": "JCDecaux", "DG.PA": "Vinci", "DSY.PA": "Dassault Systemes", "EDEN.PA": "Edenred",
+    "EL.PA": "EssilorLuxottica", "ELIOR.PA": "Elior Group", "ELIS.PA": "Elis", "EN.PA": "Bouygues",
+    "ENGI.PA": "Engie", "ERA.PA": "Eramet", "ERF.PA": "Eurofins Scientific", "ETL.PA": "Eutelsat",
+    "EUR.PA": "Eurazeo", "FDJ.PA": "FDJ United", "FGR.PA": "Eiffage", "FNAC.PA": "Fnac Darty",
+    "FR.PA": "Valeo", "FRVIA.PA": "Forvia", "GFC.PA": "Gecina", "GET.PA": "Getlink",
+    "GLE.PA": "Societe Generale", "GTT.PA": "GTT", "HO.PA": "Thales", "ICAD.PA": "Icade",
+    "IDP.PA": "ID Logistics", "ILD.PA": "Iliad", "IMB.PA": "Imerys", "INF.PA": "Infotel",
+    "IPN.PA": "Ipsen", "IPS.PA": "Ipsos", "JCQ.PA": "Jacquet Metals", "KER.PA": "Kering",
+    "LI.PA": "Klepierre", "LR.PA": "Legrand", "LSS.PA": "Lectra", "MC.PA": "LVMH",
+    "MDM.PA": "Maisons du Monde", "MF.PA": "Wendel", "MGIC.PA": "MGI Digital", "ML.PA": "Michelin",
+    "MMT.PA": "Metropole TV (M6)", "MRN.PA": "Mersen", "MT.AS": "ArcelorMittal", "NEX.PA": "Nexans",
+    "NK.PA": "Imerys", "NXI.PA": "Nexity", "OPM.PA": "OPmobility", "OR.PA": "L'Oreal",
+    "ORA.PA": "Orange", "ORP.PA": "Emeis (Orpea)", "PARP.PA": "Partouche", "PEUG.PA": "Peugeot Invest",
+    "PHARM.PA": "Equasens", "PLX.PA": "Pluxee", "POM.PA": "Plastic Omnium", "PUB.PA": "Publicis",
+    "RCO.PA": "Remy Cointreau", "RNO.PA": "Renault", "RI.PA": "Pernod Ricard", "RMS.PA": "Hermes",
+    "RUI.PA": "Rubis", "RXL.PA": "Rexel", "SAF.PA": "Safran", "SAN.PA": "Sanofi",
+    "SBT.PA": "Oeneo", "SCR.PA": "SCOR", "SDG.PA": "Synergie", "SEB.PA": "Groupe SEB",
+    "SESG.PA": "SES", "SGO.PA": "Saint-Gobain", "SK.PA": "SEB", "SOI.PA": "Soitec",
+    "SOP.PA": "Sopra Steria", "SPIE.PA": "SPIE", "STLAP.PA": "Stellantis", "STMPA.PA": "STMicroelectronics",
+    "SU.PA": "Schneider Electric", "SW.PA": "Sodexo", "TE.PA": "Technip Energies", "TEP.PA": "Teleperformance",
+    "TFI.PA": "TF1", "TRI.PA": "Trigano", "TTE.PA": "TotalEnergies", "UBI.PA": "Ubisoft",
+    "URW.PA": "Unibail-Rodamco", "VCT.PA": "Vicat", "VIE.PA": "Veolia", "VIRP.PA": "Virbac",
+    "VIV.PA": "Vivendi", "VK.PA": "Vallourec", "VRLA.PA": "Verallia", "WLN.PA": "Worldline"
+}
+SBF_120 = list(NOMS_SBF120.keys())
+
+if "ticker_actif" not in st.session_state:
+    st.session_state.ticker_actif = "VK.PA"
+if "auto_warren" not in st.session_state:
+    st.session_state.auto_warren = False
 
 default_fmp = st.secrets.get("API_FMP", "") if hasattr(st, "secrets") else ""
 default_gemini = st.secrets.get("API_GEMINI", "") if hasattr(st, "secrets") else ""
@@ -40,7 +64,7 @@ api_gemini = st.sidebar.text_input("Cle API Gemini", value=default_gemini, type=
 
 st.sidebar.header("2. Laboratoire IA (ON / OFF)")
 opt_swing = st.sidebar.toggle("Detecteur Sommets / Creux (Swing)", value=True)
-sensibilite_swing = st.sidebar.slider("Sensibilite Creux / Sommets", 1, 10, 5, help="1 = Grands cycles majeurs | 10 = Petits retournements rapides")
+sensibilite_swing = st.sidebar.slider("Sensibilite Creux / Sommets", 1, 10, 5)
 opt_mm2_12 = st.sidebar.toggle("Filtre Moyennes 2j / 12j", value=True)
 opt_pea = st.sidebar.toggle("Mode PEA (Achat seul, sans Short)", value=True)
 opt_squeeze = st.sidebar.toggle("Detecteur Squeeze / Breakout", value=True)
@@ -67,10 +91,19 @@ tab1, tab2, tab3 = st.tabs(["📈 Analyse & Mini-WarrenAI", "🔍 Scanner SBF 12
 with tab1:
     col_s1, col_s2 = st.columns([2, 1])
     with col_s1:
-        choix_sbf = st.selectbox("Choisir dans le SBF 120 :", SBF_120, index=SBF_120.index("VK.PA"))
+        idx_def = SBF_120.index(st.session_state.ticker_actif) if st.session_state.ticker_actif in SBF_120 else 0
+        choix_sbf = st.selectbox("Action SBF 120 :", SBF_120, index=idx_def, format_func=lambda x: f"{x} - {NOMS_SBF120.get(x, x)}")
     with col_s2:
-        ticker_libre = st.text_input("Ou taper un autre ticker (ex: NVDA) :", "")
-    symbole = ticker_libre.strip().upper() if ticker_libre.strip() else choix_sbf
+        ticker_libre = st.text_input("Ou autre ticker (ex: NVDA) :", "")
+
+    if ticker_libre.strip():
+        symbole = ticker_libre.strip().upper()
+    else:
+        symbole = choix_sbf
+        st.session_state.ticker_actif = choix_sbf
+
+    nom_complet = NOMS_SBF120.get(symbole, symbole)
+    st.subheader(f"📊 {nom_complet} ({symbole})")
 
     df_raw = charger_avec_cache(symbole, api_fmp)
     if df_raw is None:
@@ -99,7 +132,7 @@ with tab1:
         fig.add_trace(go.Scatter(x=creux["time"], y=creux["low"] * 0.97, mode="markers+text", name="CREUX", text=["CREUX"] * len(creux), textposition="bottom center", marker=dict(symbol="circle", size=11, color="#00E676", line=dict(color="#ffffff", width=1.5))))
         fig.add_trace(go.Scatter(x=sommets["time"], y=sommets["high"] * 1.03, mode="markers+text", name="SOMMET", text=["SOMMET"] * len(sommets), textposition="top center", marker=dict(symbol="circle", size=11, color="#FF1744", line=dict(color="#ffffff", width=1.5))))
 
-    fig.update_layout(template="plotly_dark", paper_bgcolor="#131722", plot_bgcolor="#131722", xaxis_rangeslider_visible=False, height=500, margin=dict(l=10, r=10, t=30, b=10))
+    fig.update_layout(template="plotly_dark", paper_bgcolor="#131722", plot_bgcolor="#131722", xaxis_rangeslider_visible=False, height=480, margin=dict(l=10, r=10, t=30, b=10))
     st.plotly_chart(fig, use_container_width=True)
 
     test_wf = df.dropna(subset=["proba_ia"]).copy()
@@ -123,13 +156,15 @@ with tab1:
     c4.metric("Position PEA Conseillée", f"{nb_actions} actions ({nb_actions * dernier['close']:.0f} €)", f"SL: {sl:.2f} | TP: {tp:.2f}")
 
     if api_gemini:
-        q_user = st.chat_input(f"Interroge Mini-WarrenAI sur {symbole}...")
-        if q_user:
+        q_user = st.chat_input(f"Interroge Mini-WarrenAI sur {nom_complet}...")
+        if q_user or st.session_state.auto_warren:
+            question_finale = q_user if q_user else f"Fais-moi une analyse complète d'achat/vente sur {nom_complet} ({symbole}) avec les niveaux SL et TP."
+            st.session_state.auto_warren = False
             with st.chat_message("assistant"):
-                with st.spinner("Analyse en cours..."):
+                with st.spinner(f"Analyse de {nom_complet} par Mini-WarrenAI..."):
                     try:
                         client = genai.Client(api_key=api_gemini.strip())
-                        prompt = f"Analyse {symbole} (Cours: {dernier['close']:.2f}, EMA2/12: {dernier['EMA_2']:.2f}/{dernier['EMA_12']:.2f}, RSI: {dernier['RSI']:.1f}, Proba IA: {proba_actuelle:.1%}, Creux: {dernier.get('SWING_BUY', 0)}, Sommet: {dernier.get('SWING_SELL', 0)}, Perf Net: {perf_ia:.2%}, SL: {sl:.2f}, TP: {tp:.2f}). Question : {q_user}"
+                        prompt = f"Analyse {nom_complet} ({symbole}) : Cours {dernier['close']:.2f}€, EMA2/12 {dernier['EMA_2']:.2f}/{dernier['EMA_12']:.2f}, RSI {dernier['RSI']:.1f}, Proba IA {proba_actuelle:.1%}, Signal Creux {dernier.get('SWING_BUY', 0)}, Signal Sommet {dernier.get('SWING_SELL', 0)}, Perf Net {perf_ia:.2%}, SL {sl:.2f}€, TP {tp:.2f}€. Question : {question_finale}"
                         rep = client.models.generate_content(model="gemini-3.5-flash-lite", contents=prompt)
                         st.markdown(rep.text)
                     except Exception as e:
@@ -155,17 +190,26 @@ with tab2:
                 d = df_t.iloc[-1]
                 sl_t, tp_t = d["close"] - 2 * d["ATR"], d["close"] + 3 * d["ATR"]
                 swing_txt = "🟢 CREUX" if d.get("SWING_BUY", 0) == 1 else ("🔴 SOMMET" if d.get("SWING_SELL", 0) == 1 else "-")
-                res_list.append({"Ticker": t, "Proba IA (%)": round(p_h * 100, 1), "Pivot": swing_txt, "Cours": round(d["close"], 2), "EMA 2/12": "🟢" if d["EMA_2"] > d["EMA_12"] else "🔴", "SL": round(sl_t, 2), "TP": round(tp_t, 2)})
+                res_list.append({"Ticker": t, "Entreprise": NOMS_SBF120.get(t, t), "Proba IA (%)": round(p_h * 100, 1), "Pivot": swing_txt, "Cours": round(d["close"], 2), "EMA 2/12": "🟢" if d["EMA_2"] > d["EMA_12"] else "🔴", "SL": round(sl_t, 2), "TP": round(tp_t, 2)})
                 if p_h >= seuil_confiance or (opt_swing and d.get("SWING_BUY", 0) == 1):
                     alertes_journal.append({"Ticker": t, "Prix": d["close"], "SL": sl_t, "TP": tp_t, "Proba": p_h})
             barre.progress((i + 1) / len(tickers_scan))
-
         if res_list:
-            df_res = pd.DataFrame(res_list).sort_values(by=["Pivot", "Proba IA (%)"], ascending=[False, False])
-            st.dataframe(df_res, use_container_width=True)
+            st.session_state.df_scan_res = pd.DataFrame(res_list).sort_values(by=["Pivot", "Proba IA (%)"], ascending=[False, False]).reset_index(drop=True)
             if opt_journal and alertes_journal:
                 mettre_a_jour_journal(api_fmp, alertes_journal)
                 st.success(f"📒 {len(alertes_journal)} opportunité(s) enregistrée(s) dans le Journal !")
+
+    if "df_scan_res" in st.session_state and not st.session_state.df_scan_res.empty:
+        st.info("👆 Clique sur la case à gauche d'une ligne du tableau pour afficher son graphique et l'avis automatique de Mini-WarrenAI dans le 1er onglet.")
+        selection = st.dataframe(st.session_state.df_scan_res, use_container_width=True, on_select="rerun", selection_mode="single-row")
+        if selection and len(selection.selection.rows) > 0:
+            ligne_idx = selection.selection.rows[0]
+            ticker_choisi = st.session_state.df_scan_res.iloc[ligne_idx]["Ticker"]
+            nom_choisi = st.session_state.df_scan_res.iloc[ligne_idx]["Entreprise"]
+            st.session_state.ticker_actif = ticker_choisi
+            st.session_state.auto_warren = True
+            st.success(f"✅ {nom_choisi} ({ticker_choisi}) chargé ! Cliquez sur l'onglet '📈 Analyse & Mini-WarrenAI' en haut à gauche pour lire son analyse complète.")
 
 with tab3:
     st.subheader("📒 Suivi Réel des Alertes IA")
@@ -176,7 +220,6 @@ with tab3:
             df_journal = pd.read_csv(JOURNAL_FILE)
         else:
             df_journal = pd.DataFrame()
-
         if not df_journal.empty:
             clos = df_journal[df_journal["Statut"] != "EN COURS"]
             taux_reussite = (clos["Statut"] == "GAGNE (TP)").mean() if len(clos) > 0 else 0
@@ -189,3 +232,5 @@ with tab3:
             st.info("Aucune alerte enregistrée.")
     else:
         st.warning("Active l'option 'Journal de suivi reel (CSV)' dans le menu de gauche.")
+
+
