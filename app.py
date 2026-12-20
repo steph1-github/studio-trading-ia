@@ -9,7 +9,8 @@ st.set_page_config(layout="wide", page_title="Studio Trading IA Modulaire")
 st.markdown(
     "<style>.stApp { background-color: #131722; color: #ffffff; }"
     " [data-testid='stMetricValue'] { color: #ffffff !important; }"
-    " [data-testid='stMetricLabel'] { color: #9ca3af !important; }</style>",
+    " [data-testid='stMetricLabel'] { color: #9ca3af !important; }"
+    " textarea { color: #111827 !important; }</style>",
     unsafe_allow_html=True,
 )
 
@@ -102,7 +103,7 @@ with tab1:
                     try:
                         client = genai.Client(api_key=api_gemini.strip())
                         prompt = f"Analyse quantitativement {symbole} (Cours: {dernier['close']:.2f}, EMA2j: {dernier['EMA_2']:.2f}, EMA12j: {dernier['EMA_12']:.2f}, RSI: {dernier['RSI']:.1f}, Proba IA: {proba_actuelle:.1%}, Perf Backtest Net: {perf_ia:.2%}, Mode PEA: {opt_pea}, CAC 40 haussier: {cac_haussier}, SL: {sl:.2f}, TP: {tp:.2f}). Question : {q_user}"
-                        rep = client.models.generate_content(model="gemini-2.5-flash", contents=prompt)
+                        rep = client.models.generate_content(model="gemini-3.5-flash-lite", contents=prompt)
                         st.markdown(rep.text)
                     except Exception as e:
                         st.error(f"Détail Gemini : {e}")
