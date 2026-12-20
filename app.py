@@ -227,29 +227,31 @@ with tab2:
         selection = st.dataframe(st.session_state.df_scan_res, use_container_width=True, on_select="rerun", selection_mode="single-row")
         if selection and len(selection.selection.rows) > 0:
             ligne_idx = selection.selection.rows[0]
-ticker_choisi = st.session_state.df_scan_res.iloc[ligne_idx]["Ticker"]
-nom_choisi = st.session_state.df_scan_res.iloc[ligne_idx]["Entreprise"]
-st.session_state.ticker_actif = ticker_choisi
-st.session_state.auto_warren = True
-st.success(f"✅ {nom_choisi} ({ticker_choisi}) chargé ! Cliquez sur l'onglet '📈 Analyse & Mini-WarrenAI' en haut à gauche pour lire son analyse complète.")
+            ligne_idx = selection.selection.rows[0]
+            ticker_choisi = st.session_state.df_scan_res.iloc[ligne_idx]["Ticker"]
+            nom_choisi = st.session_state.df_scan_res.iloc[ligne_idx]["Entreprise"]
+            st.session_state.ticker_actif = ticker_choisi
+            st.session_state.auto_warren = True
+            st.success(f"✅ {nom_choisi} ({ticker_choisi}) chargé ! Cliquez sur l'onglet '📈 Analyse & Mini-WarrenAI' en haut à gauche.")
+
 with tab3:
-st.subheader("📒 Suivi Réel des Alertes IA")
-if opt_journal:
-if st.button("🔄 Actualiser les résultats"):
-df_journal = mettre_a_jour_journal(api_fmp)
-elif os.path.exists(JOURNAL_FILE):
-df_journal = pd.read_csv(JOURNAL_FILE)
-else:
-df_journal = pd.DataFrame()
-if not df_journal.empty:
-clos = df_journal[df_journal["Statut"] != "EN COURS"]
-taux_reussite = (clos["Statut"] == "GAGNE (TP)").mean() if len(clos) > 0 else 0
-j1, j2, j3 = st.columns(3)
-j1.metric("Total Alertes", len(df_journal))
-j2.metric("Trades Clotures", len(clos))
-j3.metric("Win Rate Reel", f"{taux_reussite:.1%}")
-st.dataframe(df_journal, use_container_width=True)
-else:
-st.info("Aucune alerte enregistrée.")
-else:
-st.warning("Active l'option 'Journal de suivi reel (CSV)' dans le menu de gauche.")
+    st.subheader("📒 Suivi Réel des Alertes IA")
+    if opt_journal:
+        if st.button("🔄 Actualiser les résultats"):
+            df_journal = mettre_a_jour_journal(api_fmp)
+        elif os.path.exists(JOURNAL_FILE):
+            df_journal = pd.read_csv(JOURNAL_FILE)
+        else:
+            df_journal = pd.DataFrame()
+        if not df_journal.empty:
+            clos = df_journal[df_journal["Statut"] != "EN COURS"]
+            taux_reussite = (clos["Statut"] == "GAGNE (TP)").mean() if len(clos) > 0 else 0
+            j1, j2, j3 = st.columns(3)
+            j1.metric("Total Alertes", len(df_journal))
+            j2.metric("Trades Clotures", len(clos))
+            j3.metric("Win Rate Reel", f"{taux_reussite:.1%}")
+            st.dataframe(df_journal, use_container_width=True)
+        else:
+            st.info("Aucune alerte enregistrée.")
+    else:
+        st.warning("Active l'option 'Journal de suivi reel (CSV)' dans le menu de gauche.")
