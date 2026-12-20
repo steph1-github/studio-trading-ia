@@ -60,7 +60,6 @@ def recuperer_avis_brokers(symbol, api_fmp=""):
         pass
     return None
 
-
 def calculer_regression_canaux(df, periode=100):
     n = min(len(df), int(periode))
     y = df["close"].iloc[-n:].values
@@ -69,13 +68,116 @@ def calculer_regression_canaux(df, periode=100):
     droite = pente * x + ordonnee
     ecart_type = np.std(y - droite)
     return {
-        "times": df["time"].iloc[-n:].values,
-        "mid": droite,
-        "up1": droite + 1.0 * ecart_type,
-        "up2": droite + 2.0 * ecart_type,
-        "dn1": droite - 1.0 * ecart_type,
-        "dn2": droite - 2.0 * ecart_type,
+        "times": df["time"].iloc[-n:].values, "mid": droite,
+        "up1": droite + 1.0 * ecart_type, "up2": droite + 2.0 * ecart_type,
+        "dn1": droite - 1.0 * ecart_type, "dn2": droite - 2.0 * ecart_type,
     }
+def calculer_ml_rsi_zeiierman(df, rsi_base=14, memory_depth=500, k_neighbors=8, st_mult_base=1.5, atr_factor=0.5):
+    def scale01(s, length=100):
+        lo = s.rolling(length, min_periods=10).min()
+        hi = s.rolling(length, min_periods=10).max()
+        return ((s - lo) / (hi - lo).replace(0, np.nan)).fillna(0.5)
+
+    close = df["close"]
+    r_osc = ta.rsi(close, length=rsi_base).fillna(50.0)
+    r_fast = ta.rsi(close, length=max(2, round(rsi_base / 2))).fillna(50.0)
+    r_slow = ta.rsi(close, length=rsi_base * 2).fillna(50.0)
+    atr_val = ta.atr(df["high"], df["low"], close, length=14).bfill()
+
+    step_len = 3
+    f_val = r_osc / 100.0
+    f_slp = scale01(r_osc - r_osc.shift(step_len), 100)
+    f_acc = scale01((r_osc - r_osc.shift(step_len)) - (r_osc.shift(step_len) - r_osc.shift(2 * step_len)), 100)
+    f_mid = (r_osc - 50.0).abs() / 50.0
+    f_pct = r_osc.rolling(100, min_periods=10).apply(lambda x: pd.Series(x).rank(pct=True).iloc[-1], raw=False).fillna(0.5)
+    f_chn = scale01(r_osc.rolling(14, min_periods=5).std(), 100)
+    f_spr = scale01(r_fast - r_slow, 100)
+    f_reg = scale01(ta.ema(r_osc, length=20) - 50.0, 100)
+
+    X = np.column_stack([f_val, f_slp, f_acc, f_mid, f_pct, f_chn, f_spr, f_reg])
+
+    horizon = 4
+    move_fwd = close - close.shift(horizon)
+    band_fwd = atr_factor * atr_val.shift(horizon)
+    outcomes = np.where(move_fwd > 2 * band_fwd, 3,
+               np.where(move_fwd > band_fwd, 2,
+               np.where(move_fwd > 0, 1,
+               np.where(move_fwd < -2 * band_fwd, -3,
+               np.where(move_fwd < -band_fwd, -2,
+               np.where(move_fwd < 0, -1, 0))))))
+
+    n = len(df)
+    ml_rsi = r_osc.values.copy()
+    ml_conf = np.zeros(n)
+    ml_bias = np.zeros(n, dtype=int)
+    w_auto = np.ones(8)
+
+    for i in range(60, n):
+        start_idx = max(0, i - memory_depth)
+        end_idx = i - horizon
+        if end_idx <= start_idx + 20:
+            continue
+        idx_bank = np.arange(start_idx, end_idx, 4)
+        X_bank = X[idx_bank]
+        y_bank = outcomes[idx_bank]
+
+        bull_mask = y_bank > 0
+        bear_mask = y_bank < 0
+        if bull_mask.sum() > 2 and bear_mask.sum() > 2:
+            mB, mBe = X_bank[bull_mask].mean(axis=0), X_bank[bear_mask].mean(axis=0)
+            vB, vBe = X_bank[bull_mask].var(axis=0), X_bank[bear_mask].var(axis=0)
+            fish = ((mB - mBe) ** 2) / (vB + vBe + 1e-6)
+            max_f = fish.max()
+            if max_f > 0:
+                w_auto = np.maximum(0.5, (fish / max_f) * 10.0)
+
+        gaps = np.sum(w_auto * np.log1p(np.abs(X_bank - X[i])), axis=1)
+        k_eff = min(k_neighbors, len(gaps))
+        nn_idx = np.argpartition(gaps, k_eff - 1)[:k_eff]
+        nn_gaps = gaps[nn_idx]
+        nn_cls = y_bank[nn_idx]
+
+        weights_vote = 1.0 / (1.0 + nn_gaps)
+        tot_w = weights_vote.sum()
+        if tot_w > 0:
+            score = np.sum(nn_cls * weights_vote) / (3.0 * tot_w)
+            ml_bias[i] = 1 if score > 0.05 else (-1 if score < -0.05 else 0)
+            agree = np.mean(np.sign(nn_cls) == ml_bias[i]) if ml_bias[i] != 0 else 0.0
+            ml_conf[i] = agree * 100.0
+            ml_rsi[i] = np.clip(r_osc.iloc[i] + score * 18.0, 0.0, 100.0)
+
+    df["ML_RSI"] = pd.Series(ml_rsi, index=df.index).ewm(span=3).mean()
+    df["ML_RSI_SIG"] = df["ML_RSI"].rolling(14, min_periods=1).mean()
+    df["ML_CONF"] = ml_conf
+    df["ML_BIAS"] = ml_bias
+    ema_f = ta.ema(close, length=12)
+    ema_s = ta.ema(close, length=50)
+    chop_now = ((ema_f - ema_s).abs() / atr_val.replace(0, np.nan)) < 0.5
+    atr_st = ta.atr(df["high"], df["low"], close, length=10).bfill()
+    atr_pct = atr_val.rolling(100, min_periods=10).apply(lambda x: pd.Series(x).rank(pct=True).iloc[-1] * 100, raw=False).fillna(50)
+    vol_healthy = (atr_pct >= 20) & (atr_pct <= 85)
+
+    hl2 = (df["high"] + df["low"]) / 2.0
+    mult_adapt = st_mult_base * (1.25 - 0.5 * (ml_conf / 100.0)) * np.where(chop_now, 1.3, 1.0)
+    upper_basic = hl2 + mult_adapt * atr_st
+    lower_basic = hl2 - mult_adapt * atr_st
+
+    st_dir = np.ones(n, dtype=int)
+    st_line = lower_basic.values.copy()
+    for i in range(1, n):
+        if close.iloc[i] > upper_basic.iloc[i - 1]:
+            st_dir[i] = 1
+        elif close.iloc[i] < lower_basic.iloc[i - 1]:
+            st_dir[i] = -1
+        else:
+            st_dir[i] = st_dir[i - 1]
+        st_line[i] = max(lower_basic.iloc[i], st_line[i - 1]) if st_dir[i] == 1 else min(upper_basic.iloc[i], st_line[i - 1])
+
+    df["ML_ST"] = st_line
+    df["ML_ST_DIR"] = st_dir
+    df["ML_LONG"] = ((df["ML_BIAS"] == 1) & (df["ML_CONF"] >= 50) & (df["ML_ST_DIR"] == 1) & (~chop_now) & vol_healthy).astype(int)
+    df["ML_SHORT"] = ((df["ML_BIAS"] == -1) & (df["ML_CONF"] >= 50) & (df["ML_ST_DIR"] == -1) & (~chop_now) & vol_healthy).astype(int)
+    return df
 
 def calculer_triple_barrier(df, horizon, mult_tp=3.0, mult_sl=2.0):
     targets = np.zeros(len(df))
@@ -94,7 +196,7 @@ def calculer_triple_barrier(df, horizon, mult_tp=3.0, mult_sl=2.0):
     return targets
 def executer_pipeline_ia(df_raw, api_fmp="", horizon=5, seuil=0.62, options=None):
     if options is None:
-        options = {"TRIPLE_BARRIER": True, "FILTRE_CAC40": True, "META_LABELING": False, "MODE_PEA": True, "SQUEEZE_BOLLINGER": True, "CROISEMENT_2_12": True, "SWING_PIVOTS": True, "SENSIBILITE_SWING": 5}
+        options = {"TRIPLE_BARRIER": True, "FILTRE_CAC40": True, "META_LABELING": False, "MODE_PEA": True, "SQUEEZE_BOLLINGER": True, "CROISEMENT_2_12": True, "SWING_PIVOTS": True, "SENSIBILITE_SWING": 5, "USE_ML_RSI": True}
     df = df_raw.copy()
     df["EMA_2"] = ta.ema(df["close"], length=2)
     df["EMA_12"] = ta.ema(df["close"], length=12)
@@ -112,6 +214,9 @@ def executer_pipeline_ia(df_raw, api_fmp="", horizon=5, seuil=0.62, options=None
     df["MOMENTUM"] = df["close"].pct_change(5)
     vol_mean = df["volume"].rolling(20).mean().replace(0, np.nan)
     df["VOL_RATIO"] = (df["volume"] / vol_mean).fillna(1.0)
+
+    if options.get("USE_ML_RSI", True):
+        df = calculer_ml_rsi_zeiierman(df, rsi_base=int(options.get("ML_RSI_LEN", 14)), memory_depth=int(options.get("ML_MEM", 500)), k_neighbors=int(options.get("ML_K", 8)))
 
     sens = int(options.get("SENSIBILITE_SWING", 5))
     fenetre = max(5, 32 - (sens * 2))
