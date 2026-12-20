@@ -7,14 +7,17 @@ from moteur_ia import charger_avec_cache, executer_pipeline_ia, mettre_a_jour_jo
 
 st.set_page_config(layout="wide", page_title="Studio Trading IA SBF 120")
 st.markdown(
+    st.markdown(
     "<style>.stApp { background-color: #131722; color: #ffffff; }"
     " [data-testid='stMain'] p, [data-testid='stMain'] li, [data-testid='stMain'] span, [data-testid='stMain'] div { color: #ffffff !important; }"
+    " [data-testid='stMetricDelta'] div, [data-testid='stMetricDelta'] span, [data-testid='stMetricDelta'] p, [data-testid='stMetricDelta'] svg { color: #000000 !important; fill: #000000 !important; font-weight: 700 !important; }"
     " [data-testid='stSidebar'] p, [data-testid='stSidebar'] span, [data-testid='stSidebar'] label, [data-testid='stSidebar'] h2 { color: #111827 !important; }"
     " [data-testid='stMetricLabel'] { color: #9ca3af !important; }"
     " [data-testid='stAlert'] p, [data-testid='stAlert'] div, [data-testid='stAlert'] span { color: #000000 !important; font-weight: 600 !important; }"
     " textarea, input, select { color: #111827 !important; }</style>",
     unsafe_allow_html=True,
 )
+
 
 NOMS_SBF120 = {
     "AC.PA": "Accor", "ACA.PA": "Credit Agricole", "AF.PA": "Air France-KLM", "AI.PA": "Air Liquide",
