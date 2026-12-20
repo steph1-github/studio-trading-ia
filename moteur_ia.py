@@ -61,6 +61,20 @@ def charger_avec_cache(symbol, api_fmp="", intervalle="1d"):
     except Exception:
         return None
     return None
+def verifier_prochains_resultats(symbol):
+    try:
+        import yfinance as yf
+        cal = yf.Ticker(symbol).calendar
+        if isinstance(cal, dict) and "Earnings Date" in cal and len(cal["Earnings Date"]) > 0:
+            prochaine_date = pd.to_datetime(cal["Earnings Date"][0]).date()
+            aujourdhui = datetime.now(ZoneInfo("Europe/Paris")).date()
+            jours = (prochaine_date - aujourdhui).days
+            if 0 <= jours <= 3:
+                return True, f"Résultats dans {jours}j ({prochaine_date})"
+    except Exception:
+        pass
+    return False, ""
+
 def recuperer_avis_brokers(symbol, api_fmp=""):
     try:
         import yfinance as yf
@@ -233,10 +247,8 @@ def calculer_ml_rsi_zeiierman(df, rsi_base=14, memory_depth=500, k_neighbors=8, 
         st_line[i] = max(lower_basic.iloc[i], st_line[i - 1]) if st_dir[i] == 1 else min(upper_basic.iloc[i], st_line[i - 1])
 
     df["ML_ST"], df["ML_ST_DIR"] = st_line, st_dir
-    df["ML_LONG"] = ((df["ML_BIAS"] == 1) & (df["ML_CONF"] >= 50) & (df["ML_ST_DIR"] == 1) & (~chop_now) & vol_healthy).astype(int)
-    df["ML_SHORT"] = ((df["ML_BIAS"] == -1) & (df["ML_CONF"] >= 50) & (df["ML_ST_DIR"] == -1) & (~chop_now) & vol_healthy).astype(int)
     return df
-def executer_pipeline_ia(df_raw, api_fmp="", horizon=5, seuil=0.62, options=None):
+def preparer_features(df_raw, api_fmp="", horizon=5, options=None):
     if options is None:
         options = {}
     mult_atr = float(options.get("MULT_ATR", 1.5))
@@ -249,7 +261,6 @@ def executer_pipeline_ia(df_raw, api_fmp="", horizon=5, seuil=0.62, options=None
     bb_len = int(options.get("BB_LEN", 20))
     bb_std = float(options.get("BB_STD", 2.0))
     st_mult = float(options.get("ST_MULT", 1.5))
-    max_depth = int(options.get("MAX_DEPTH", 3))
     periode_reg = int(options.get("PERIODE_REG", 100))
 
     df = df_raw.copy()
@@ -259,34 +270,36 @@ def executer_pipeline_ia(df_raw, api_fmp="", horizon=5, seuil=0.62, options=None
     df["EMA_50"] = ta.ema(df["close"], length=50)
     df["EMA_200"] = ta.ema(df["close"], length=200).bfill()
     df["RSI"] = ta.rsi(df["close"], length=rsi_len)
-    df["ATR"] = ta.atr(df["high"], df["low"], df["close"], length=atr_len)
+    df["ATR"] = ta.atr(df["high"], df["low"], df["close"], length=atr_len).bfill()
     adx_df = ta.adx(df["high"], df["low"], df["close"], length=14)
     df["ADX"] = adx_df.iloc[:, 0].fillna(20.0) if adx_df is not None else 20.0
 
-    range_bougie = (df["high"] - df["low"]).replace(0, np.nan)
-    corps_bas = np.minimum(df["open"], df["close"])
-    df["MECHE_BASSE"] = ((corps_bas - df["low"]) / range_bougie).fillna(0.0)
-    df["DIV_RSI"] = (df["RSI"].diff(5) - (df["close"].pct_change(5) * 100)).fillna(0.0)
-
-    df["MM2_SUP_MM12"] = (df["EMA_2"] > df["EMA_12"]).astype(int)
-    df["CROISEMENT_HAUSSIER_2_12"] = ((df["EMA_2"] > df["EMA_12"]) & (df["EMA_2"].shift(1) <= df["EMA_12"].shift(1))).astype(int)
-    df["CROISEMENT_BAISSIER_2_12"] = ((df["EMA_2"] < df["EMA_12"]) & (df["EMA_2"].shift(1) >= df["EMA_12"].shift(1))).astype(int)
-    macd = ta.macd(df["close"])
-    df["MACD_HIST"] = macd.iloc[:, 1] if macd is not None else 0.0
-    df["DIST_EMA20"] = (df["close"] - df["EMA_20"]) / df["EMA_20"].replace(0, np.nan)
-    df["DIST_EMA50"] = (df["close"] - df["EMA_50"]) / df["EMA_50"].replace(0, np.nan)
-    df["DIST_EMA200"] = (df["close"] - df["EMA_200"]) / df["EMA_200"].replace(0, np.nan)
-    df["ECART_2_12"] = (df["EMA_2"] - df["EMA_12"]) / df["EMA_12"].replace(0, np.nan)
-    df["MOMENTUM"] = df["close"].pct_change(5)
-    df["VOL_RATIO"] = (df["volume"] / df["volume"].rolling(20).mean().replace(0, np.nan)).fillna(1.0)
-
+    # 6 Variables Pures Orthogonales (Anti-Overfitting)
+    df["TREND_200_ATR"] = ((df["close"] - df["EMA_200"]) / df["ATR"].replace(0, np.nan)).fillna(0.0)
     win_reg = max(15, min(periode_reg, 100))
     reg_mean = df["close"].rolling(win_reg, min_periods=10).mean()
     reg_std = df["close"].rolling(win_reg, min_periods=10).std().replace(0, np.nan)
     df["REG_ZSCORE"] = ((df["close"] - reg_mean) / reg_std).fillna(0.0)
 
     df = calculer_ml_rsi_zeiierman(df, rsi_base=int(options.get("ML_RSI_LEN", 14)), memory_depth=int(options.get("ML_MEM", 500)), k_neighbors=int(options.get("ML_K", 8)), st_mult_base=st_mult)
-    df["DIST_ML_ST"] = (df["close"] - df["ML_ST"]) / df["close"].replace(0, np.nan)
+
+    bb = ta.bbands(df["close"], length=bb_len, std=bb_std)
+    if bb is not None and bb.shape[1] >= 4:
+        df["BB_WIDTH"] = bb.iloc[:, 3].fillna(0)
+        df["EN_SQUEEZE"] = (df["BB_WIDTH"] < df["BB_WIDTH"].rolling(50).quantile(0.25)).astype(int)
+    else:
+        df["BB_WIDTH"], df["EN_SQUEEZE"] = 0.0, 0
+
+    range_bougie = (df["high"] - df["low"]).replace(0, np.nan)
+    corps_bas = np.minimum(df["open"], df["close"])
+    meche_basse = ((corps_bas - df["low"]) / range_bougie).fillna(0.0)
+    vol_ratio = (df["volume"] / df["volume"].rolling(20).mean().replace(0, np.nan)).fillna(1.0)
+    df["VOL_REJET"] = vol_ratio * (1.0 + meche_basse)
+    df["MOMENTUM"] = df["close"].pct_change(5).fillna(0.0)
+
+    df["MM2_SUP_MM12"] = (df["EMA_2"] > df["EMA_12"]).astype(int)
+    df["CROISEMENT_HAUSSIER_2_12"] = ((df["EMA_2"] > df["EMA_12"]) & (df["EMA_2"].shift(1) <= df["EMA_12"].shift(1))).astype(int)
+    df["CROISEMENT_BAISSIER_2_12"] = ((df["EMA_2"] < df["EMA_12"]) & (df["EMA_2"].shift(1) >= df["EMA_12"].shift(1))).astype(int)
 
     sens = int(options.get("SENSIBILITE_SWING", 5))
     fenetre, rsi_bas, rsi_haut = max(5, 32 - (sens * 2)), 30 + (sens * 2), 72 - (sens * 2)
@@ -296,15 +309,7 @@ def executer_pipeline_ia(df_raw, api_fmp="", horizon=5, seuil=0.62, options=None
     df["SWING_BUY"] = (creux_recent & (df["CROISEMENT_HAUSSIER_2_12"] == 1)).astype(int)
     df["SWING_SELL"] = (sommet_recent & (df["CROISEMENT_BAISSIER_2_12"] == 1)).astype(int)
 
-    features = ["RSI", "MACD_HIST", "DIST_EMA20", "DIST_EMA50", "DIST_EMA200", "ECART_2_12", "MOMENTUM", "VOL_RATIO", "ADX", "MECHE_BASSE", "DIV_RSI", "REG_ZSCORE", "ML_RSI", "ML_CONF", "ML_BIAS", "DIST_ML_ST", "SWING_BUY", "SWING_SELL"]
-    bb = ta.bbands(df["close"], length=bb_len, std=bb_std)
-    if bb is not None and bb.shape[1] >= 4:
-        df["BB_WIDTH"] = bb.iloc[:, 3].fillna(0)
-        df["EN_SQUEEZE"] = (df["BB_WIDTH"] < df["BB_WIDTH"].rolling(50).quantile(0.25)).astype(int)
-    else:
-        df["BB_WIDTH"], df["EN_SQUEEZE"] = 0.0, 0
-    if options.get("SQUEEZE_BOLLINGER"):
-        features.append("BB_WIDTH")
+    features = ["TREND_200_ATR", "REG_ZSCORE", "ML_RSI", "BB_WIDTH", "VOL_REJET", "ADX"]
     cac_haussier = True
     if options.get("FILTRE_CAC40"):
         df_cac = charger_avec_cache("^FCHI", api_fmp)
@@ -318,8 +323,7 @@ def executer_pipeline_ia(df_raw, api_fmp="", horizon=5, seuil=0.62, options=None
             features.append("FORCE_REL_CAC")
             cac_haussier = bool(df["CAC_REGIME"].iloc[-1] == 1)
 
-    mode_extremums = options.get("MODE_EXTREMUMS", True)
-    if mode_extremums:
+    if options.get("MODE_EXTREMUMS", True):
         t_buy, t_sell = calculer_cibles_extremums(df, horizon=max(4, horizon), mult_atr=mult_atr)
         df["target"], df["target_sell"] = t_buy, t_sell
         df.iloc[-horizon:, df.columns.get_loc("target")] = np.nan
@@ -333,14 +337,35 @@ def executer_pipeline_ia(df_raw, api_fmp="", horizon=5, seuil=0.62, options=None
         df["target"] = np.where(df["futur_ret"].isna(), np.nan, (df["futur_ret"] > 0.005).astype(int))
         df["target_sell"] = 0.0
 
-    df["signal_primaire"] = ((df["close"] > df["EMA_20"]) & (df["RSI"] < 70)).astype(int) if options.get("META_LABELING") else 1
-    if options.get("META_LABELING"):
-        features.append("signal_primaire")
+    return df, features, cac_haussier
+def executer_pipeline_ia(df_raw, api_fmp="", horizon=5, seuil=0.62, options=None):
+    if options is None:
+        options = {}
+    mult_sl = float(options.get("MULT_SL", 2.0))
+    mult_tp = float(options.get("MULT_TP", 3.0))
+    max_depth = int(options.get("MAX_DEPTH", 3))
+    mode_extremums = options.get("MODE_EXTREMUMS", True)
+    sortie_fractionnee = options.get("SORTIE_FRACTIONNEE", True)
 
+    df, features, cac_haussier = preparer_features(df_raw, api_fmp, horizon=horizon, options=options)
     df_clean = df.dropna(subset=features + ["target"]).copy()
     if len(df_clean) < 80 or df_clean["target"].nunique() < 2:
-        df["proba_ia"], df["proba_vente"], df["signal"], df["position_simulee"] = np.nan, np.nan, 0, 0
+        df["proba_ia"], df["proba_vente"], df["signal"], df["position_simulee"] = np.nan, np.nan, 0, 0.0
         return df, 0.0, cac_haussier
+
+    # Entraînement Global Multi-Actions CAC 40 (élimine l'overfitting sur 1 seul titre)
+    df_train_global = df_clean.copy()
+    if options.get("TRAIN_MULTI_ACTIONS", True):
+        panier_cac = ["MC.PA", "TTE.PA", "AIR.PA", "SAN.PA", "OR.PA", "BNP.PA", "SU.PA", "AI.PA", "SAF.PA", "CS.PA"]
+        frames = [df_clean]
+        for tk in panier_cac:
+            df_k = charger_avec_cache(tk, api_fmp, intervalle="1d")
+            if df_k is not None and len(df_k) > 250:
+                df_k_feat, _, _ = preparer_features(df_k, api_fmp, horizon=horizon, options=options)
+                df_k_clean = df_k_feat.dropna(subset=features + ["target"])
+                if len(df_k_clean) > 80:
+                    frames.append(df_k_clean)
+        df_train_global = pd.concat(frames, ignore_index=True)
 
     n = len(df_clean)
     start_train = int(n * 0.5)
@@ -356,8 +381,7 @@ def executer_pipeline_ia(df_raw, api_fmp="", horizon=5, seuil=0.62, options=None
         m_rf = RandomForestClassifier(n_estimators=100, max_depth=max_depth + 2, class_weight="balanced", random_state=42)
         m_xgb.fit(train_s[features], train_s["target"])
         m_rf.fit(train_s[features], train_s["target"])
-        p_ens = 0.6 * m_xgb.predict_proba(test_s[features])[:, 1] + 0.4 * m_rf.predict_proba(test_s[features])[:, 1]
-        probas_wf.loc[test_s.index] = p_ens
+        probas_wf.loc[test_s.index] = 0.6 * m_xgb.predict_proba(test_s[features])[:, 1] + 0.4 * m_rf.predict_proba(test_s[features])[:, 1]
 
         if mode_extremums and train_s["target_sell"].nunique() >= 2:
             poids_sell = max(1.0, (train_s["target_sell"] == 0).sum() / max(1, (train_s["target_sell"] == 1).sum()))
@@ -365,11 +389,11 @@ def executer_pipeline_ia(df_raw, api_fmp="", horizon=5, seuil=0.62, options=None
             m_s.fit(train_s[features], train_s["target_sell"])
             probas_sell_wf.loc[test_s.index] = m_s.predict_proba(test_s[features])[:, 1]
 
-    poids_final = max(1.0, (df_clean["target"] == 0).sum() / max(1, (df_clean["target"] == 1).sum()))
-    model_xgb = XGBClassifier(n_estimators=120, max_depth=max_depth, learning_rate=0.05, subsample=0.85, colsample_bytree=0.85, scale_pos_weight=poids_final, random_state=42, eval_metric="logloss")
-    model_rf = RandomForestClassifier(n_estimators=100, max_depth=max_depth + 2, class_weight="balanced", random_state=42)
-    model_xgb.fit(df_clean[features], df_clean["target"])
-    model_rf.fit(df_clean[features], df_clean["target"])
+    poids_final = max(1.0, (df_train_global["target"] == 0).sum() / max(1, (df_train_global["target"] == 1).sum()))
+    model_xgb = XGBClassifier(n_estimators=150, max_depth=max_depth, learning_rate=0.05, subsample=0.85, colsample_bytree=0.85, scale_pos_weight=poids_final, random_state=42, eval_metric="logloss")
+    model_rf = RandomForestClassifier(n_estimators=120, max_depth=max_depth + 2, class_weight="balanced", random_state=42)
+    model_xgb.fit(df_train_global[features], df_train_global["target"])
+    model_rf.fit(df_train_global[features], df_train_global["target"])
     df.attrs["importances"] = dict(zip(features, model_xgb.feature_importances_))
 
     derniere = df.dropna(subset=features).iloc[[-1]]
@@ -384,50 +408,134 @@ def executer_pipeline_ia(df_raw, api_fmp="", horizon=5, seuil=0.62, options=None
 
     df["proba_ia"], df["proba_vente"] = probas_wf, probas_sell_wf.fillna(0.0)
     df.at[df.index[-1], "proba_vente"] = proba_vente_act
-    df["signal"], df["position_simulee"] = 0, 0
+    df["signal"], df["position_simulee"] = 0, 0.0
     use_2_12 = options.get("CROISEMENT_2_12", True)
 
     if options.get("MODE_PEA", True):
-        en_position, jours_en_pos, prix_entree, prix_stop, prix_tp = False, 0, 0.0, 0.0, 0.0
+        taille_pos, jours_en_pos, prix_entree, prix_stop, prix_tp1, tp1_atteint = 0.0, 0, 0.0, 0.0, 0.0, False
         for idx in df.index:
             if pd.isna(df.at[idx, "proba_ia"]):
                 continue
             p_ia, p_v = df.at[idx, "proba_ia"], df.at[idx, "proba_vente"]
             cours, bas, haut, atr = df.at[idx, "close"], df.at[idx, "low"], df.at[idx, "high"], df.at[idx, "ATR"]
-            cac_ok = (df.at[idx, "CAC_REGIME"] == 1) if (options.get("FILTRE_CAC40") and "CAC_REGIME" in df.columns and not mode_extremums) else True
-            sig_prim = df.at[idx, "signal_primaire"] == 1
             mm2_ok_achat = (df.at[idx, "MM2_SUP_MM12"] == 1) if use_2_12 else True
             mm2_croise_baisse = (df.at[idx, "CROISEMENT_BAISSIER_2_12"] == 1) if use_2_12 else False
-            if not en_position:
-                if p_ia >= seuil and sig_prim and cac_ok and mm2_ok_achat:
-                    en_position, jours_en_pos, prix_entree = True, 0, cours
-                    prix_stop, prix_tp = cours - mult_sl * atr, cours + mult_tp * atr
-                    df.at[idx, "signal"], df.at[idx, "position_simulee"] = 1, 1
+            st_baissier = (df.at[idx, "ML_ST_DIR"] == -1) if "ML_ST_DIR" in df.columns else False
+
+            if taille_pos == 0.0:
+                if p_ia >= seuil and mm2_ok_achat:
+                    taille_pos, jours_en_pos, prix_entree, tp1_atteint = 1.0, 0, cours, False
+                    prix_stop = cours - mult_sl * atr
+                    prix_tp1 = cours + (mult_tp * 0.65 * atr) if sortie_fractionnee else cours + (mult_tp * atr)
+                    df.at[idx, "signal"], df.at[idx, "position_simulee"] = 1, 1.0
             else:
                 jours_en_pos += 1
-                df.at[idx, "position_simulee"] = 1
-                if haut >= prix_entree + 1.5 * atr:
+                # Sortie fractionnée 50% au TP1 + Break-Even + Trailing Supertrend sur le reste
+                if sortie_fractionnee and not tp1_atteint and haut >= prix_tp1:
+                    tp1_atteint = True
+                    taille_pos = 0.5
                     prix_stop = max(prix_stop, prix_entree)
-                en_squeeze = (df.at[idx, "EN_SQUEEZE"] == 1) if options.get("SQUEEZE_BOLLINGER") else False
+
+                df.at[idx, "position_simulee"] = taille_pos
                 sortie_ia_haut = mode_extremums and (p_v >= seuil)
-                if sortie_ia_haut or mm2_croise_baisse or bas <= prix_stop or haut >= prix_tp or (jours_en_pos >= horizon * 2 and not en_squeeze):
-                    en_position = False
-                    df.at[idx, "signal"], df.at[idx, "position_simulee"] = -1, 0
+                fin_tendance = (tp1_atteint and st_baissier) or (not tp1_atteint and mm2_croise_baisse)
+                if sortie_ia_haut or fin_tendance or bas <= prix_stop or (not sortie_fractionnee and haut >= prix_tp1) or (jours_en_pos >= horizon * 3):
+                    taille_pos = 0.0
+                    df.at[idx, "signal"], df.at[idx, "position_simulee"] = -1, 0.0
     else:
-        cond_achat = (df["proba_ia"] >= seuil) & (df["signal_primaire"] == 1)
+        cond_achat = (df["proba_ia"] >= seuil)
         cond_vente = (df["proba_vente"] >= seuil) if mode_extremums else (df["proba_ia"] <= (1 - seuil))
-        if use_2_12:
-            cond_achat = cond_achat & (df["MM2_SUP_MM12"] == 1)
-            cond_vente = cond_vente & (df["MM2_SUP_MM12"] == 0)
         df.loc[cond_achat, "signal"] = 1
         df.loc[cond_vente, "signal"] = -1
-        df["position_simulee"] = df["signal"].replace(0, np.nan).ffill().fillna(0)
+        df["position_simulee"] = df["signal"].replace(0, np.nan).ffill().fillna(0.0)
 
-    if options.get("FILTRE_CAC40") and not cac_haussier and not mode_extremums:
-        proba_actuelle = min(proba_actuelle, 0.49)
     if use_2_12 and df["MM2_SUP_MM12"].iloc[-1] == 0:
         proba_actuelle = min(proba_actuelle, 0.49)
     return df, proba_actuelle, cac_haussier
+def simuler_portefeuille_global(tickers, api_fmp="", capital_init=5000.0, max_lignes=3, frais_pct=0.004, options_base=None):
+    if options_base is None:
+        options_base = {}
+    signaux_dict = {}
+    dates_communes = set()
+
+    for t in tickers:
+        df_t = charger_avec_cache(t, api_fmp, intervalle="1d")
+        if df_t is None or len(df_t) < 150:
+            continue
+        top3 = charger_top3(f"{t}_1d")
+        opt_t = options_base.copy()
+        opt_t["TRAIN_MULTI_ACTIONS"] = False
+        if top3:
+            b = top3[0]
+            h_t, s_t = b["horizon"], b["seuil"]
+            opt_t.update({"MODE_EXTREMUMS": True, "MULT_ATR": b["mult_atr"], "MULT_SL": b["mult_sl"], "MULT_TP": b["mult_tp"]})
+        else:
+            h_t, s_t = 5, 0.60
+        df_res, _, _ = executer_pipeline_ia(df_t, api_fmp, h_t, s_t, opt_t)
+        df_wf = df_res.dropna(subset=["proba_ia"]).set_index("time")
+        if len(df_wf) > 30:
+            signaux_dict[t] = df_wf
+            dates_communes.update(df_wf.index.tolist())
+
+    if not signaux_dict:
+        return pd.DataFrame(), {"perf": 0.0, "capital_final": capital_init, "nb_trades": 0, "win_rate": 0.0}
+
+    dates_triees = sorted(list(dates_communes))[-250:]
+    cash = capital_init
+    positions = {}  # {ticker: {"actions": int, "prix_entree": float}}
+    courbe_capital = []
+    trades_clos = []
+
+    for d in dates_triees:
+        # 1. Gestion des sorties du jour
+        for tk in list(positions.keys()):
+            if d in signaux_dict[tk].index:
+                row = signaux_dict[tk].loc[d]
+                if row["signal"] == -1 or row["position_simulee"] == 0:
+                    prix_sortie = float(row["close"])
+                    pos = positions.pop(tk)
+                    montant_brut = pos["actions"] * prix_sortie
+                    frais = montant_brut * (frais_pct / 2)
+                    cash += (montant_brut - frais)
+                    rend = (prix_sortie / pos["prix_entree"]) - 1 - frais_pct
+                    trades_clos.append({"Date_Sortie": d, "Ticker": tk, "Entree": round(pos["prix_entree"], 2), "Sortie": round(prix_sortie, 2), "Rendement_Pct": round(rend * 100, 2)})
+
+        # 2. Gestion des entrées du jour (classées par meilleure Proba IA)
+        candidats = []
+        for tk, df_w in signaux_dict.items():
+            if tk not in positions and d in df_w.index:
+                row = df_w.loc[d]
+                if row["signal"] == 1:
+                    candidats.append((float(row["proba_ia"]), tk, float(row["close"])))
+        candidats.sort(reverse=True)
+
+        for prob, tk, prix_in in candidats:
+            if len(positions) < max_lignes and cash > 200:
+                slots_libres = max_lignes - len(positions)
+                budget = (cash / slots_libres) * 0.98
+                nb_act = int(budget // prix_in)
+                if nb_act >= 1:
+                    cout = nb_act * prix_in
+                    frais = cout * (frais_pct / 2)
+                    if cash >= cout + frais:
+                        cash -= (cout + frais)
+                        positions[tk] = {"actions": nb_act, "prix_entree": prix_in}
+
+        # 3. Valorisation totale du portefeuille ce jour
+        val_titres = 0.0
+        for tk, pos in positions.items():
+            if d in signaux_dict[tk].index:
+                val_titres += pos["actions"] * float(signaux_dict[tk].loc[d]["close"])
+            else:
+                val_titres += pos["actions"] * pos["prix_entree"]
+        courbe_capital.append({"Date": d, "Capital_PEA": round(cash + val_titres, 2)})
+
+    df_cap = pd.DataFrame(courbe_capital)
+    cap_fin = df_cap["Capital_PEA"].iloc[-1] if len(df_cap) > 0 else capital_init
+    perf_tot = (cap_fin / capital_init) - 1
+    df_tr = pd.DataFrame(trades_clos)
+    wr = float((df_tr["Rendement_Pct"] > 0).mean()) if len(df_tr) > 0 else 0.0
+    return df_cap, {"perf": perf_tot, "capital_final": cap_fin, "nb_trades": len(df_tr), "win_rate": wr, "journal": df_tr}
 def evaluer_strategie(df_t, frais_pct):
     wf = df_t.dropna(subset=["proba_ia"]).copy()
     wf["ret_marche"] = wf["close"].pct_change().fillna(0)
@@ -440,72 +548,52 @@ def evaluer_strategie(df_t, frais_pct):
     gains = trades[trades["ret_net"] > 0]["ret_net"].sum()
     pertes = abs(trades[trades["ret_net"] < 0]["ret_net"].sum())
     profit_factor = float(gains / pertes) if pertes > 0 else (2.0 if gains > 0 else 0.0)
-    if nb_trades < 4:
-        score = -50.0 + nb_trades
-    else:
-        score = (perf * 100.0) + (win_rate * 45.0) + (min(profit_factor, 4.0) * 10.0)
+    score = (-50.0 + nb_trades) if nb_trades < 4 else ((perf * 100.0) + (win_rate * 45.0) + (min(profit_factor, 4.0) * 10.0))
     return perf, win_rate, nb_trades, profit_factor, score
 
 def auto_optimiser_ia(df_raw, cle_actif, api_fmp="", options=None, frais_pct=0.004):
     if options is None:
         options = {}
     top3_precedent = charger_top3(cle_actif)
-    historique_essais = []
-    candidats_valides = []
+    historique_essais, candidats_valides = [], []
 
     grilles_p1 = [
-        {"horizon": 4, "seuil": 0.56, "mult_atr": 1.1, "mult_sl": 1.5, "mult_tp": 2.5, "ema_f": 2, "ema_s": 12, "max_depth": 3},
-        {"horizon": 5, "seuil": 0.58, "mult_atr": 1.4, "mult_sl": 1.8, "mult_tp": 3.0, "ema_f": 2, "ema_s": 12, "max_depth": 3},
-        {"horizon": 6, "seuil": 0.60, "mult_atr": 1.7, "mult_sl": 2.0, "mult_tp": 3.5, "ema_f": 3, "ema_s": 15, "max_depth": 4},
-        {"horizon": 5, "seuil": 0.63, "mult_atr": 1.3, "mult_sl": 1.5, "mult_tp": 3.2, "ema_f": 2, "ema_s": 10, "max_depth": 2},
-        {"horizon": 7, "seuil": 0.58, "mult_atr": 1.9, "mult_sl": 2.2, "mult_tp": 4.0, "ema_f": 4, "ema_s": 20, "max_depth": 3},
-        {"horizon": 4, "seuil": 0.62, "mult_atr": 1.2, "mult_sl": 1.6, "mult_tp": 2.8, "ema_f": 2, "ema_s": 12, "max_depth": 4},
-        {"horizon": 8, "seuil": 0.56, "mult_atr": 2.1, "mult_sl": 2.0, "mult_tp": 4.5, "ema_f": 5, "ema_s": 21, "max_depth": 3},
-        {"horizon": 6, "seuil": 0.64, "mult_atr": 1.5, "mult_sl": 2.0, "mult_tp": 3.8, "ema_f": 3, "ema_s": 14, "max_depth": 2},
-        {"horizon": 3, "seuil": 0.60, "mult_atr": 1.0, "mult_sl": 1.4, "mult_tp": 2.4, "ema_f": 2, "ema_s": 9, "max_depth": 3},
-        {"horizon": 9, "seuil": 0.59, "mult_atr": 2.0, "mult_sl": 2.5, "mult_tp": 4.8, "ema_f": 5, "ema_s": 25, "max_depth": 3},
-        {"horizon": 5, "seuil": 0.55, "mult_atr": 1.2, "mult_sl": 1.5, "mult_tp": 2.8, "ema_f": 3, "ema_s": 12, "max_depth": 3},
+        {"horizon": 5, "seuil": 0.56, "mult_atr": 1.2, "mult_sl": 1.5, "mult_tp": 2.8, "ema_f": 2, "ema_s": 12, "max_depth": 3},
+        {"horizon": 6, "seuil": 0.58, "mult_atr": 1.5, "mult_sl": 1.8, "mult_tp": 3.2, "ema_f": 2, "ema_s": 12, "max_depth": 3},
+        {"horizon": 7, "seuil": 0.60, "mult_atr": 1.8, "mult_sl": 2.0, "mult_tp": 3.8, "ema_f": 3, "ema_s": 15, "max_depth": 3},
+        {"horizon": 5, "seuil": 0.62, "mult_atr": 1.4, "mult_sl": 1.5, "mult_tp": 3.5, "ema_f": 2, "ema_s": 10, "max_depth": 2},
+        {"horizon": 8, "seuil": 0.58, "mult_atr": 2.0, "mult_sl": 2.2, "mult_tp": 4.2, "ema_f": 4, "ema_s": 20, "max_depth": 3},
+        {"horizon": 6, "seuil": 0.64, "mult_atr": 1.6, "mult_sl": 2.0, "mult_tp": 4.0, "ema_f": 3, "ema_s": 14, "max_depth": 2},
+        {"horizon": 9, "seuil": 0.57, "mult_atr": 2.0, "mult_sl": 2.5, "mult_tp": 4.8, "ema_f": 5, "ema_s": 25, "max_depth": 3},
+        {"horizon": 4, "seuil": 0.60, "mult_atr": 1.1, "mult_sl": 1.5, "mult_tp": 2.6, "ema_f": 2, "ema_s": 9, "max_depth": 3},
     ]
     if top3_precedent:
         b = top3_precedent[0]
         grilles_p1.insert(0, {"horizon": b["horizon"], "seuil": b["seuil"], "mult_atr": b["mult_atr"], "mult_sl": b["mult_sl"], "mult_tp": b["mult_tp"], "ema_f": b.get("ema_f", 2), "ema_s": b.get("ema_s", 12), "max_depth": b.get("max_depth", 3)})
 
-    meilleur_p1 = grilles_p1[0]
-    best_sc_p1 = -999.0
+    meilleur_p1, best_sc_p1 = grilles_p1[0], -999.0
 
     def tester_grille(liste_cfg, passe_nom):
         nonlocal meilleur_p1, best_sc_p1
         for cfg in liste_cfg:
             opt_test = options.copy()
-            opt_test.update({"MODE_EXTREMUMS": True, "MULT_ATR": cfg["mult_atr"], "MULT_SL": cfg["mult_sl"], "MULT_TP": cfg["mult_tp"], "EMA_FAST": cfg["ema_f"], "EMA_SLOW": cfg["ema_s"], "MAX_DEPTH": cfg["max_depth"]})
+            opt_test.update({"TRAIN_MULTI_ACTIONS": False, "MODE_EXTREMUMS": True, "MULT_ATR": cfg["mult_atr"], "MULT_SL": cfg["mult_sl"], "MULT_TP": cfg["mult_tp"], "EMA_FAST": cfg["ema_f"], "EMA_SLOW": cfg["ema_s"], "MAX_DEPTH": cfg["max_depth"]})
             df_t, _, _ = executer_pipeline_ia(df_raw, api_fmp, horizon=cfg["horizon"], seuil=cfg["seuil"], options=opt_test)
             perf, wr, nb_tr, pf, sc = evaluer_strategie(df_t, frais_pct)
             if sc > best_sc_p1:
                 best_sc_p1, meilleur_p1 = sc, cfg
             est_fige = (wr > 0.55) and (perf > 0) and (nb_tr >= 4)
             statut = "🔒 FIGE (>55%)" if est_fige else ("<4 trades" if nb_tr < 4 else "Rejete")
-            historique_essais.append({
-                "Passe": passe_nom, "H/Seuil": f"{cfg['horizon']}j / {int(cfg['seuil']*100)}%",
-                "EMA": f"{cfg['ema_f']}/{cfg['ema_s']}", "SL/TP": f"{cfg['mult_sl']}/{cfg['mult_tp']}",
-                "Trades": nb_tr, "Win Rate": f"{wr:.1%}", "PF": f"{pf:.2f}", "Rendement": f"{perf:+.2%}", "Statut": statut
-            })
+            historique_essais.append({"Passe": passe_nom, "H/Seuil": f"{cfg['horizon']}j / {int(cfg['seuil']*100)}%", "SL/TP": f"{cfg['mult_sl']}/{cfg['mult_tp']}", "Trades": nb_tr, "Win Rate": f"{wr:.1%}", "PF": f"{pf:.2f}", "Rendement": f"{perf:+.2%}", "Statut": statut})
             if est_fige or (sc > 0 and nb_tr >= 4):
-                candidats_valides.append({
-                    "label": f"WR {wr:.1%} | Perf {perf:+.1%} | {nb_tr} tr (H:{cfg['horizon']}j, S:{int(cfg['seuil']*100)}%)",
-                    "horizon": cfg["horizon"], "seuil": cfg["seuil"], "mult_atr": cfg["mult_atr"],
-                    "mult_sl": cfg["mult_sl"], "mult_tp": cfg["mult_tp"], "ema_f": cfg["ema_f"],
-                    "ema_s": cfg["ema_s"], "max_depth": cfg["max_depth"],
-                    "win_rate": round(wr * 100, 1), "perf": round(perf * 100, 2), "score": round(sc, 2)
-                })
+                candidats_valides.append({"label": f"WR {wr:.1%} | Perf {perf:+.1%} | {nb_tr} tr (H:{cfg['horizon']}j)", "horizon": cfg["horizon"], "seuil": cfg["seuil"], "mult_atr": cfg["mult_atr"], "mult_sl": cfg["mult_sl"], "mult_tp": cfg["mult_tp"], "ema_f": cfg["ema_f"], "ema_s": cfg["ema_s"], "max_depth": cfg["max_depth"], "win_rate": round(wr * 100, 1), "perf": round(perf * 100, 2), "score": round(sc, 2)})
 
     tester_grille(grilles_p1, "1-Exploration")
-
     grilles_p2 = [
         {**meilleur_p1, "seuil": min(0.82, round(meilleur_p1["seuil"] + 0.02, 2))},
         {**meilleur_p1, "seuil": max(0.52, round(meilleur_p1["seuil"] - 0.02, 2))},
         {**meilleur_p1, "mult_tp": round(meilleur_p1["mult_tp"] + 0.5, 1)},
         {**meilleur_p1, "mult_sl": max(1.0, round(meilleur_p1["mult_sl"] - 0.3, 1))},
-        {**meilleur_p1, "horizon": min(12, meilleur_p1["horizon"] + 1)},
     ]
     tester_grille(grilles_p2, "2-Raffinement")
 
