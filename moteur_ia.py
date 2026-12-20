@@ -28,7 +28,6 @@ def charger_avec_cache(symbol, api_fmp=""):
     ):
       return df_cache
 
-  # Récupération directe fiable (Actions France .PA, Europe, US et Indices ^FCHI) sans limite de clé API
   domaine = "query1.finance" + ".yahoo.com"
   url = f"https://{domaine}/v8/finance/chart/{symbol}"
   headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
@@ -95,13 +94,28 @@ def executer_pipeline_ia(
         "TRIPLE_BARRIER": True,
         "FILTRE_CAC40": True,
         "META_LABELING": False,
+        "MODE_PEA": True,
+        "SQUEEZE_BOLLINGER": True,
+        "CROISEMENT_2_12": True,
     }
 
   df = df_raw.copy()
+  # Moyennes mobiles 2j / 12j et 20j / 50j
+  df["EMA_2"] = ta.ema(df["close"], length=2)
+  df["EMA_12"] = ta.ema(df["close"], length=12)
   df["EMA_20"] = ta.ema(df["close"], length=20)
   df["EMA_50"] = ta.ema(df["close"], length=50)
   df["RSI"] = ta.rsi(df["close"], length=14)
   df["ATR"] = ta.atr(df["high"], df["low"], df["close"], length=14)
+
+  # Détection des croisements 2j / 12j
+  df["MM2_SUP_MM12"] = (df["EMA_2"] > df["EMA_12"]).astype(int)
+  df["CROISEMENT_HAUSSIER_2_12"] = (
+      (df["EMA_2"] > df["EMA_12"]) & (df["EMA_2"].shift(1) <= df["EMA_12"].shift(1))
+  ).astype(int)
+  df["CROISEMENT_BAISSIER_2_12"] = (
+      (df["EMA_2"] < df["EMA_12"]) & (df["EMA_2"].shift(1) >= df["EMA_12"].shift(1))
+  ).astype(int)
 
   macd = ta.macd(df["close"])
   df["MACD_HIST"] = macd.iloc[:, 1] if macd is not None else 0.0
@@ -109,13 +123,37 @@ def executer_pipeline_ia(
   df["DIST_EMA20"] = (df["close"] - df["EMA_20"]) / df["EMA_20"].replace(
       0, np.nan
   )
+  df["ECART_2_12"] = (df["EMA_2"] - df["EMA_12"]) / df["EMA_12"].replace(
+      0, np.nan
+  )
   df["MOMENTUM"] = df["close"].pct_change(5)
   vol_mean = df["volume"].rolling(20).mean().replace(0, np.nan)
   df["VOL_RATIO"] = (df["volume"] / vol_mean).fillna(1.0)
 
-  features = ["RSI", "MACD_HIST", "DIST_EMA20", "MOMENTUM", "VOL_RATIO"]
+  features = [
+      "RSI",
+      "MACD_HIST",
+      "DIST_EMA20",
+      "ECART_2_12",
+      "MOMENTUM",
+      "VOL_RATIO",
+  ]
 
-  # Filtre & Force Relative sur le vrai indice CAC 40 (^FCHI)
+  # Détecteur Squeeze / Breakout (Bollinger)
+  bb = ta.bbands(df["close"], length=20, std=2.0)
+  if bb is not None and bb.shape[1] >= 4:
+    df["BB_WIDTH"] = bb.iloc[:, 3].fillna(0)
+    df["EN_SQUEEZE"] = (
+        df["BB_WIDTH"] < df["BB_WIDTH"].rolling(50).quantile(0.25)
+    ).astype(int)
+  else:
+    df["BB_WIDTH"] = 0.0
+    df["EN_SQUEEZE"] = 0
+
+  if options.get("SQUEEZE_BOLLINGER"):
+    features.append("BB_WIDTH")
+
+  # Filtre & Force Relative CAC 40 (^FCHI)
   cac_haussier = True
   if options.get("FILTRE_CAC40"):
     df_cac = charger_avec_cache("^FCHI", api_fmp)
@@ -158,8 +196,10 @@ def executer_pipeline_ia(
   if len(df_clean) < 80 or df_clean["target"].nunique() < 2:
     df["proba_ia"] = np.nan
     df["signal"] = 0
+    df["position_simulee"] = 0
     return df, 0.0, cac_haussier
 
+  # Validation Walk-Forward
   n = len(df_clean)
   start_train = int(n * 0.5)
   step = max(15, int((n - start_train) / 4))
@@ -193,15 +233,83 @@ def executer_pipeline_ia(
 
   df["proba_ia"] = probas_wf
   df["signal"] = 0
+  df["position_simulee"] = 0
 
-  cond_achat = (df["proba_ia"] >= seuil) & (df["signal_primaire"] == 1)
-  if options.get("FILTRE_CAC40") and "CAC_REGIME" in df.columns:
-    cond_achat = cond_achat & (df["CAC_REGIME"] == 1)
+  use_2_12 = options.get("CROISEMENT_2_12", True)
 
-  df.loc[cond_achat, "signal"] = 1
-  df.loc[df["proba_ia"] <= (1 - seuil), "signal"] = -1
+  # --- LOGIQUE DES SIGNAUX AVEC FILTRE MOYENNES 2j / 12j ---
+  if options.get("MODE_PEA", True):
+    en_position = False
+    jours_en_pos = 0
+    prix_stop = 0.0
+    prix_tp = 0.0
 
+    for idx in df.index:
+      if pd.isna(df.at[idx, "proba_ia"]):
+        continue
+      p_ia = df.at[idx, "proba_ia"]
+      cours = df.at[idx, "close"]
+      bas = df.at[idx, "low"]
+      haut = df.at[idx, "high"]
+      atr = df.at[idx, "ATR"]
+      cac_ok = (
+          (df.at[idx, "CAC_REGIME"] == 1)
+          if (options.get("FILTRE_CAC40") and "CAC_REGIME" in df.columns)
+          else True
+      )
+      sig_prim = df.at[idx, "signal_primaire"] == 1
+      mm2_ok_achat = (df.at[idx, "MM2_SUP_MM12"] == 1) if use_2_12 else True
+      mm2_croise_baisse = (
+          (df.at[idx, "CROISEMENT_BAISSIER_2_12"] == 1) if use_2_12 else False
+      )
+
+      if not en_position:
+        if p_ia >= seuil and sig_prim and cac_ok and mm2_ok_achat:
+          en_position = True
+          jours_en_pos = 0
+          prix_stop = cours - 2.0 * atr
+          prix_tp = cours + 3.0 * atr
+          df.at[idx, "signal"] = 1
+          df.at[idx, "position_simulee"] = 1
+      else:
+        jours_en_pos += 1
+        df.at[idx, "position_simulee"] = 1
+        en_squeeze = (
+            (df.at[idx, "EN_SQUEEZE"] == 1)
+            if options.get("SQUEEZE_BOLLINGER")
+            else False
+        )
+        # Vente / sortie si MM2 passe sous MM12, ou SL/TP touché, ou horizon écoulé
+        if (
+            mm2_croise_baisse
+            or bas <= prix_stop
+            or haut >= prix_tp
+            or (jours_en_pos >= horizon and not en_squeeze)
+        ):
+          en_position = False
+          df.at[idx, "signal"] = -1
+          df.at[idx, "position_simulee"] = 0
+  else:
+    cond_achat = (df["proba_ia"] >= seuil) & (df["signal_primaire"] == 1)
+    cond_vente = df["proba_ia"] <= (1 - seuil)
+
+    if use_2_12:
+      cond_achat = cond_achat & (df["MM2_SUP_MM12"] == 1)
+      cond_vente = cond_vente & (df["MM2_SUP_MM12"] == 0)
+
+    if options.get("FILTRE_CAC40") and "CAC_REGIME" in df.columns:
+      cond_achat = cond_achat & (df["CAC_REGIME"] == 1)
+    if options.get("SQUEEZE_BOLLINGER"):
+      cond_vente = cond_vente & (df["EN_SQUEEZE"] == 0)
+
+    df.loc[cond_achat, "signal"] = 1
+    df.loc[cond_vente, "signal"] = -1
+    df["position_simulee"] = df["signal"].replace(0, np.nan).ffill().fillna(0)
+
+  # Bloque la probabilité d'achat du jour si les filtres actifs ne sont pas validés
   if options.get("FILTRE_CAC40") and not cac_haussier:
+    proba_actuelle = min(proba_actuelle, 0.49)
+  if use_2_12 and df["MM2_SUP_MM12"].iloc[-1] == 0:
     proba_actuelle = min(proba_actuelle, 0.49)
 
   return df, proba_actuelle, cac_haussier
@@ -210,56 +318,3 @@ def mettre_a_jour_journal(api_fmp="", nouvelles_alertes=None):
   cols = [
       "Date",
       "Ticker",
-      "Prix_Entree",
-      "SL",
-      "TP",
-      "Proba_IA",
-      "Statut",
-      "Rendement_Pct",
-  ]
-  df_j = (
-      pd.read_csv(JOURNAL_FILE)
-      if os.path.exists(JOURNAL_FILE)
-      else pd.DataFrame(columns=cols)
-  )
-
-  for idx, row in df_j[df_j["Statut"] == "EN COURS"].iterrows():
-    df_hist = charger_avec_cache(row["Ticker"], api_fmp)
-    if df_hist is None:
-      continue
-    apres = df_hist[df_hist["time"] > str(row["Date"])]
-    for _, bougie in apres.iterrows():
-      if bougie["low"] <= row["SL"]:
-        df_j.at[idx, "Statut"] = "PERDU (SL)"
-        df_j.at[idx, "Rendement_Pct"] = round(
-            (row["SL"] / row["Prix_Entree"] - 1) * 100, 2
-        )
-        break
-      elif bougie["high"] >= row["TP"]:
-        df_j.at[idx, "Statut"] = "GAGNE (TP)"
-        df_j.at[idx, "Rendement_Pct"] = round(
-            (row["TP"] / row["Prix_Entree"] - 1) * 100, 2
-        )
-        break
-
-  aujourdhui = date_paris()
-  if nouvelles_alertes:
-    for alerte in nouvelles_alertes:
-      deja_present = (
-          (df_j["Date"] == aujourdhui) & (df_j["Ticker"] == alerte["Ticker"])
-      ).any()
-      if not deja_present:
-        nouvelle_ligne = pd.DataFrame([{
-            "Date": aujourdhui,
-            "Ticker": alerte["Ticker"],
-            "Prix_Entree": round(alerte["Prix"], 2),
-            "SL": round(alerte["SL"], 2),
-            "TP": round(alerte["TP"], 2),
-            "Proba_IA": round(alerte["Proba"] * 100, 1),
-            "Statut": "EN COURS",
-            "Rendement_Pct": 0.0,
-        }])
-        df_j = pd.concat([df_j, nouvelle_ligne], ignore_index=True)
-
-  df_j.to_csv(JOURNAL_FILE, index=False)
-  return df_j
