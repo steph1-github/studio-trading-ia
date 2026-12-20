@@ -5,16 +5,31 @@ import plotly.graph_objects as go
 from google import genai
 from moteur_ia import charger_avec_cache, executer_pipeline_ia, mettre_a_jour_journal, JOURNAL_FILE
 
-st.set_page_config(layout="wide", page_title="Studio Trading IA Modulaire")
+st.set_page_config(layout="wide", page_title="Studio Trading IA SBF 120")
 st.markdown(
     "<style>.stApp { background-color: #131722; color: #ffffff; }"
     " [data-testid='stMain'] p, [data-testid='stMain'] li, [data-testid='stMain'] span, [data-testid='stMain'] div { color: #ffffff !important; }"
     " [data-testid='stSidebar'] p, [data-testid='stSidebar'] span, [data-testid='stSidebar'] label, [data-testid='stSidebar'] h2 { color: #111827 !important; }"
     " [data-testid='stMetricLabel'] { color: #9ca3af !important; }"
     " [data-testid='stAlert'] { background-color: #1e293b !important; border: 1px solid #38bdf8 !important; }"
-    " textarea, input { color: #111827 !important; }</style>",
+    " textarea, input, select { color: #111827 !important; }</style>",
     unsafe_allow_html=True,
 )
+
+SBF_120 = [
+    "AC.PA", "ACA.PA", "AF.PA", "AI.PA", "AIR.PA", "ALD.PA", "ALO.PA", "AM.PA", "AMUN.PA", "APAM.PA",
+    "ARG.PA", "ATE.PA", "ATO.PA", "AKE.PA", "BVI.PA", "BB.PA", "BEN.PA", "BIM.PA", "BNP.PA", "BOL.PA",
+    "CA.PA", "CAP.PA", "CARM.PA", "CO.PA", "COFA.PA", "COV.PA", "CS.PA", "DBG.PA", "DEC.PA", "DG.PA",
+    "DSY.PA", "EDEN.PA", "EL.PA", "ELIOR.PA", "ELIS.PA", "EN.PA", "ENGI.PA", "ERA.PA", "ERF.PA", "ETL.PA",
+    "EUR.PA", "FDJ.PA", "FGR.PA", "FNAC.PA", "FR.PA", "FRVIA.PA", "GFC.PA", "GET.PA", "GLE.PA", "GTT.PA",
+    "HO.PA", "ICAD.PA", "IDP.PA", "ILD.PA", "IMB.PA", "INF.PA", "IPN.PA", "IPS.PA", "JCQ.PA", "KER.PA",
+    "LI.PA", "LR.PA", "LSS.PA", "MC.PA", "MDM.PA", "MF.PA", "MGIC.PA", "ML.PA", "MMT.PA", "MRN.PA",
+    "MT.AS", "NEX.PA", "NK.PA", "NXI.PA", "OPM.PA", "OR.PA", "ORA.PA", "ORP.PA", "PARP.PA", "PEUG.PA",
+    "PHARM.PA", "PLX.PA", "POM.PA", "PUB.PA", "RCO.PA", "RNO.PA", "RI.PA", "RMS.PA", "RUI.PA", "RXL.PA",
+    "SAF.PA", "SAN.PA", "SBT.PA", "SCR.PA", "SDG.PA", "SEB.PA", "SESG.PA", "SGO.PA", "SK.PA", "SOI.PA",
+    "SOP.PA", "SPIE.PA", "STLAP.PA", "STMPA.PA", "SU.PA", "SW.PA", "TE.PA", "TEP.PA", "TFI.PA", "TRI.PA",
+    "TTE.PA", "UBI.PA", "URW.PA", "VCT.PA", "VIE.PA", "VIRP.PA", "VIV.PA", "VK.PA", "VRLA.PA", "WLN.PA"
+]
 
 default_fmp = st.secrets.get("API_FMP", "") if hasattr(st, "secrets") else ""
 default_gemini = st.secrets.get("API_GEMINI", "") if hasattr(st, "secrets") else ""
@@ -25,6 +40,7 @@ api_gemini = st.sidebar.text_input("Cle API Gemini", value=default_gemini, type=
 
 st.sidebar.header("2. Laboratoire IA (ON / OFF)")
 opt_swing = st.sidebar.toggle("Detecteur Sommets / Creux (Swing)", value=True)
+sensibilite_swing = st.sidebar.slider("Sensibilite Creux / Sommets", 1, 10, 5, help="1 = Grands cycles majeurs | 10 = Petits retournements rapides")
 opt_mm2_12 = st.sidebar.toggle("Filtre Moyennes 2j / 12j", value=True)
 opt_pea = st.sidebar.toggle("Mode PEA (Achat seul, sans Short)", value=True)
 opt_squeeze = st.sidebar.toggle("Detecteur Squeeze / Breakout", value=True)
@@ -34,7 +50,8 @@ opt_meta = st.sidebar.toggle("Meta-Labeling (Double filtre)", value=False)
 opt_journal = st.sidebar.toggle("Journal de suivi reel (CSV)", value=True)
 
 options_ia = {
-    "SWING_PIVOTS": opt_swing, "CROISEMENT_2_12": opt_mm2_12, "MODE_PEA": opt_pea,
+    "SWING_PIVOTS": opt_swing, "SENSIBILITE_SWING": sensibilite_swing,
+    "CROISEMENT_2_12": opt_mm2_12, "MODE_PEA": opt_pea,
     "SQUEEZE_BOLLINGER": opt_squeeze, "TRIPLE_BARRIER": opt_triple,
     "FILTRE_CAC40": opt_cac, "META_LABELING": opt_meta,
 }
@@ -46,10 +63,15 @@ capital = st.sidebar.number_input("Capital (€)", value=5000, step=500)
 risque_pct = st.sidebar.slider("Risque max / trade (%)", 0.5, 5.0, 1.0, 0.5)
 frais_pct = st.sidebar.number_input("Frais + TTF (%)", value=0.40) / 100.0
 
-tab1, tab2, tab3 = st.tabs(["📈 Analyse & Mini-WarrenAI", "🔍 Scanner CAC 40", "📒 Journal de Performance Reelle"])
-
+tab1, tab2, tab3 = st.tabs(["📈 Analyse & Mini-WarrenAI", "🔍 Scanner SBF 120", "📒 Journal de Performance Reelle"])
 with tab1:
-    symbole = st.text_input("Ticker (ex: VK.PA, MC.PA, TTE.PA, AIR.PA, NVDA)", "VK.PA").upper()
+    col_s1, col_s2 = st.columns([2, 1])
+    with col_s1:
+        choix_sbf = st.selectbox("Choisir dans le SBF 120 :", SBF_120, index=SBF_120.index("VK.PA"))
+    with col_s2:
+        ticker_libre = st.text_input("Ou taper un autre ticker (ex: NVDA) :", "")
+    symbole = ticker_libre.strip().upper() if ticker_libre.strip() else choix_sbf
+
     df_raw = charger_avec_cache(symbole, api_fmp)
     if df_raw is None:
         st.error(f"Ticker {symbole} introuvable.")
@@ -114,12 +136,19 @@ with tab1:
                         st.error(f"Détail Gemini : {e}")
 
 with tab2:
-    liste_tickers = st.text_area("Tickers à scanner :", "MC.PA, TTE.PA, AIR.PA, SAN.PA, OR.PA, BNP.PA, SU.PA, AI.PA, SAF.PA, DG.PA, VK.PA")
-    if st.button("🚀 Lancer le Scanner"):
-        tickers = [t.strip().upper() for t in liste_tickers.split(",") if t.strip()]
+    mode_scan = st.radio("Périmètre du scan :", ["Top 20 CAC 40 (Rapide ~10s)", "Tout le SBF 120 (~45s)", "Liste personnalisée"], horizontal=True)
+    if mode_scan == "Top 20 CAC 40 (Rapide ~10s)":
+        tickers_scan = ["MC.PA", "TTE.PA", "AIR.PA", "SAN.PA", "OR.PA", "BNP.PA", "SU.PA", "AI.PA", "SAF.PA", "DG.PA", "CS.PA", "CAP.PA", "RMS.PA", "KER.PA", "ENGI.PA", "ACA.PA", "GLE.PA", "SGO.PA", "VIE.PA", "VK.PA"]
+    elif mode_scan == "Tout le SBF 120 (~45s)":
+        tickers_scan = SBF_120
+    else:
+        txt_perso = st.text_area("Tickers séparés par des virgules :", "VK.PA, MC.PA, TTE.PA, NVDA")
+        tickers_scan = [t.strip().upper() for t in txt_perso.split(",") if t.strip()]
+
+    if st.button(f"🚀 Lancer le Scanner ({len(tickers_scan)} actions)"):
         res_list, alertes_journal = list(), list()
         barre = st.progress(0)
-        for i, t in enumerate(tickers):
+        for i, t in enumerate(tickers_scan):
             df_t = charger_avec_cache(t, api_fmp)
             if df_t is not None and len(df_t) > 100:
                 df_t, p_h, _ = executer_pipeline_ia(df_t, api_fmp, horizon, seuil_confiance, options_ia)
@@ -129,13 +158,14 @@ with tab2:
                 res_list.append({"Ticker": t, "Proba IA (%)": round(p_h * 100, 1), "Pivot": swing_txt, "Cours": round(d["close"], 2), "EMA 2/12": "🟢" if d["EMA_2"] > d["EMA_12"] else "🔴", "SL": round(sl_t, 2), "TP": round(tp_t, 2)})
                 if p_h >= seuil_confiance or (opt_swing and d.get("SWING_BUY", 0) == 1):
                     alertes_journal.append({"Ticker": t, "Prix": d["close"], "SL": sl_t, "TP": tp_t, "Proba": p_h})
-            barre.progress((i + 1) / len(tickers))
+            barre.progress((i + 1) / len(tickers_scan))
 
         if res_list:
-            st.dataframe(pd.DataFrame(res_list).sort_values(by="Proba IA (%)", ascending=False), use_container_width=True)
+            df_res = pd.DataFrame(res_list).sort_values(by=["Pivot", "Proba IA (%)"], ascending=[False, False])
+            st.dataframe(df_res, use_container_width=True)
             if opt_journal and alertes_journal:
                 mettre_a_jour_journal(api_fmp, alertes_journal)
-                st.success(f"📒 {len(alertes_journal)} alerte(s) enregistrée(s) !")
+                st.success(f"📒 {len(alertes_journal)} opportunité(s) enregistrée(s) dans le Journal !")
 
 with tab3:
     st.subheader("📒 Suivi Réel des Alertes IA")
