@@ -3,7 +3,7 @@ import streamlit as st
 import pandas as pd
 import plotly.graph_objects as go
 from google import genai
-from moteur_ia import charger_avec_cache, executer_pipeline_ia, mettre_a_jour_journal, JOURNAL_FILE
+from moteur_ia import charger_avec_cache, executer_pipeline_ia, mettre_a_jour_journal, recuperer_avis_brokers, calculer_regression_canaux, JOURNAL_FILE
 
 st.set_page_config(layout="wide", page_title="Studio Trading IA SBF 120")
 st.markdown(
@@ -11,7 +11,7 @@ st.markdown(
     " [data-testid='stMain'] p, [data-testid='stMain'] li, [data-testid='stMain'] span, [data-testid='stMain'] div { color: #ffffff !important; }"
     " [data-testid='stSidebar'] p, [data-testid='stSidebar'] span, [data-testid='stSidebar'] label, [data-testid='stSidebar'] h2 { color: #111827 !important; }"
     " [data-testid='stMetricLabel'] { color: #9ca3af !important; }"
-    " [data-testid='stAlert'] { background-color: #1e293b !important; border: 1px solid #38bdf8 !important; }"
+    " [data-testid='stAlert'], [data-testid='stNotification'] { background-color: #1e293b !important; color: #ffffff !important; border: 1px solid #38bdf8 !important; }"
     " textarea, input, select { color: #111827 !important; }</style>",
     unsafe_allow_html=True,
 )
@@ -63,6 +63,8 @@ api_fmp = st.sidebar.text_input("Cle API FMP", value=default_fmp, type="password
 api_gemini = st.sidebar.text_input("Cle API Gemini", value=default_gemini, type="password")
 
 st.sidebar.header("2. Laboratoire IA (ON / OFF)")
+opt_reg = st.sidebar.toggle("Canal Regression (+/-1 et +/-2)", value=True)
+periode_reg = st.sidebar.slider("Periode Regression (jours)", 30, 250, 100)
 opt_swing = st.sidebar.toggle("Detecteur Sommets / Creux (Swing)", value=True)
 sensibilite_swing = st.sidebar.slider("Sensibilite Creux / Sommets", 1, 10, 5)
 opt_mm2_12 = st.sidebar.toggle("Filtre Moyennes 2j / 12j", value=True)
@@ -111,6 +113,7 @@ with tab1:
         st.stop()
 
     df, proba_actuelle, cac_haussier = executer_pipeline_ia(df_raw, api_fmp, horizon, seuil_confiance, options_ia)
+    avis_brokers = recuperer_avis_brokers(symbole)
 
     if opt_cac and not cac_haussier:
         st.warning("🛡️ FILTRE CAC 40 ACTIF : L'indice ^FCHI est sous sa MM200. Achats IA stricts suspendus.")
@@ -119,7 +122,14 @@ with tab1:
     fig.add_trace(go.Candlestick(x=df["time"], open=df["open"], high=df["high"], low=df["low"], close=df["close"], name="Cours", increasing_line_color="#26a69a", decreasing_line_color="#ef5350"))
     fig.add_trace(go.Scatter(x=df["time"], y=df["EMA_2"], mode="lines", name="EMA 2j", line=dict(color="#00E5FF", width=1.2)))
     fig.add_trace(go.Scatter(x=df["time"], y=df["EMA_12"], mode="lines", name="EMA 12j", line=dict(color="#FFD600", width=1.5)))
-    fig.add_trace(go.Scatter(x=df["time"], y=df["EMA_20"], mode="lines", name="EMA 20j", line=dict(color="#2962FF", width=1.5, dash="dot")))
+
+    if opt_reg:
+        reg = calculer_regression_canaux(df, periode_reg)
+        fig.add_trace(go.Scatter(x=reg["times"], y=reg["mid"], mode="lines", name="Regression (Tendance)", line=dict(color="#ffffff", width=1.5, dash="dash")))
+        fig.add_trace(go.Scatter(x=reg["times"], y=reg["up1"], mode="lines", name="Hausse +1σ", line=dict(color="#ff9800", width=1, dash="dot")))
+        fig.add_trace(go.Scatter(x=reg["times"], y=reg["up2"], mode="lines", name="Hausse +2σ (Surachat)", line=dict(color="#ef5350", width=1.5)))
+        fig.add_trace(go.Scatter(x=reg["times"], y=reg["dn1"], mode="lines", name="Baisse -1σ", line=dict(color="#4caf50", width=1, dash="dot")))
+        fig.add_trace(go.Scatter(x=reg["times"], y=reg["dn2"], mode="lines", name="Baisse -2σ (Survente)", line=dict(color="#00e676", width=1.5)))
 
     achats = df[df["signal"] == 1]
     ventes = df[df["signal"] == -1]
@@ -132,7 +142,7 @@ with tab1:
         fig.add_trace(go.Scatter(x=creux["time"], y=creux["low"] * 0.97, mode="markers+text", name="CREUX", text=["CREUX"] * len(creux), textposition="bottom center", marker=dict(symbol="circle", size=11, color="#00E676", line=dict(color="#ffffff", width=1.5))))
         fig.add_trace(go.Scatter(x=sommets["time"], y=sommets["high"] * 1.03, mode="markers+text", name="SOMMET", text=["SOMMET"] * len(sommets), textposition="top center", marker=dict(symbol="circle", size=11, color="#FF1744", line=dict(color="#ffffff", width=1.5))))
 
-    fig.update_layout(template="plotly_dark", paper_bgcolor="#131722", plot_bgcolor="#131722", xaxis_rangeslider_visible=False, height=480, margin=dict(l=10, r=10, t=30, b=10))
+    fig.update_layout(template="plotly_dark", paper_bgcolor="#131722", plot_bgcolor="#131722", xaxis_rangeslider_visible=False, height=500, margin=dict(l=10, r=10, t=30, b=10))
     st.plotly_chart(fig, use_container_width=True)
 
     test_wf = df.dropna(subset=["proba_ia"]).copy()
@@ -155,16 +165,28 @@ with tab1:
     c3.metric("Proba IA Aujourd'hui", f"{proba_actuelle:.1%}")
     c4.metric("Position PEA Conseillée", f"{nb_actions} actions ({nb_actions * dernier['close']:.0f} €)", f"SL: {sl:.2f} | TP: {tp:.2f}")
 
+    # Encadré Consensus des Brokers
+    txt_brokers = "Consensus Brokers non disponible."
+    if avis_brokers and avis_brokers.get("cible_moy"):
+        c_moy = avis_brokers["cible_moy"]
+        potentiel = ((c_moy / dernier["close"]) - 1) * 100
+        b1, b2, b3, b4 = st.columns(4)
+        b1.metric("Avis Brokers", avis_brokers["reco"], f"{avis_brokers['nb']} analystes")
+        b2.metric("Objectif Moyen", f"{c_moy:.2f} €", f"{potentiel:+.1f}% vs cours")
+        b3.metric("Objectif Bas", f"{avis_brokers['cible_basse']:.2f} €" if avis_brokers["cible_basse"] else "N/A")
+        b4.metric("Objectif Haut", f"{avis_brokers['cible_haute']:.2f} €" if avis_brokers["cible_haute"] else "N/A")
+        txt_brokers = f"Avis Brokers: {avis_brokers['reco']} ({avis_brokers['nb']} analystes), Objectif moyen {c_moy:.2f}€ ({potentiel:+.1f}%), fourchette {avis_brokers['cible_basse']}€ - {avis_brokers['cible_haute']}€."
+
     if api_gemini:
         q_user = st.chat_input(f"Interroge Mini-WarrenAI sur {nom_complet}...")
         if q_user or st.session_state.auto_warren:
-            question_finale = q_user if q_user else f"Fais-moi une analyse complète d'achat/vente sur {nom_complet} ({symbole}) avec les niveaux SL et TP."
+            question_finale = q_user if q_user else f"Fais-moi une analyse complète d'achat/vente sur {nom_complet} ({symbole}) en intégrant les avis brokers et les niveaux SL/TP."
             st.session_state.auto_warren = False
             with st.chat_message("assistant"):
                 with st.spinner(f"Analyse de {nom_complet} par Mini-WarrenAI..."):
                     try:
                         client = genai.Client(api_key=api_gemini.strip())
-                        prompt = f"Analyse {nom_complet} ({symbole}) : Cours {dernier['close']:.2f}€, EMA2/12 {dernier['EMA_2']:.2f}/{dernier['EMA_12']:.2f}, RSI {dernier['RSI']:.1f}, Proba IA {proba_actuelle:.1%}, Signal Creux {dernier.get('SWING_BUY', 0)}, Signal Sommet {dernier.get('SWING_SELL', 0)}, Perf Net {perf_ia:.2%}, SL {sl:.2f}€, TP {tp:.2f}€. Question : {question_finale}"
+                        prompt = f"Analyse {nom_complet} ({symbole}) : Cours {dernier['close']:.2f}€, EMA2/12 {dernier['EMA_2']:.2f}/{dernier['EMA_12']:.2f}, RSI {dernier['RSI']:.1f}, Proba IA {proba_actuelle:.1%}, Creux {dernier.get('SWING_BUY', 0)}, Sommet {dernier.get('SWING_SELL', 0)}, {txt_brokers}, SL {sl:.2f}€, TP {tp:.2f}€. Question : {question_finale}"
                         rep = client.models.generate_content(model="gemini-3.5-flash-lite", contents=prompt)
                         st.markdown(rep.text)
                     except Exception as e:
@@ -205,32 +227,29 @@ with tab2:
         selection = st.dataframe(st.session_state.df_scan_res, use_container_width=True, on_select="rerun", selection_mode="single-row")
         if selection and len(selection.selection.rows) > 0:
             ligne_idx = selection.selection.rows[0]
-            ticker_choisi = st.session_state.df_scan_res.iloc[ligne_idx]["Ticker"]
-            nom_choisi = st.session_state.df_scan_res.iloc[ligne_idx]["Entreprise"]
-            st.session_state.ticker_actif = ticker_choisi
-            st.session_state.auto_warren = True
-            st.success(f"✅ {nom_choisi} ({ticker_choisi}) chargé ! Cliquez sur l'onglet '📈 Analyse & Mini-WarrenAI' en haut à gauche pour lire son analyse complète.")
-
+ticker_choisi = st.session_state.df_scan_res.iloc[ligne_idx]["Ticker"]
+nom_choisi = st.session_state.df_scan_res.iloc[ligne_idx]["Entreprise"]
+st.session_state.ticker_actif = ticker_choisi
+st.session_state.auto_warren = True
+st.success(f"✅ {nom_choisi} ({ticker_choisi}) chargé ! Cliquez sur l'onglet '📈 Analyse & Mini-WarrenAI' en haut à gauche pour lire son analyse complète.")
 with tab3:
-    st.subheader("📒 Suivi Réel des Alertes IA")
-    if opt_journal:
-        if st.button("🔄 Actualiser les résultats"):
-            df_journal = mettre_a_jour_journal(api_fmp)
-        elif os.path.exists(JOURNAL_FILE):
-            df_journal = pd.read_csv(JOURNAL_FILE)
-        else:
-            df_journal = pd.DataFrame()
-        if not df_journal.empty:
-            clos = df_journal[df_journal["Statut"] != "EN COURS"]
-            taux_reussite = (clos["Statut"] == "GAGNE (TP)").mean() if len(clos) > 0 else 0
-            j1, j2, j3 = st.columns(3)
-            j1.metric("Total Alertes", len(df_journal))
-            j2.metric("Trades Clotures", len(clos))
-            j3.metric("Win Rate Reel", f"{taux_reussite:.1%}")
-            st.dataframe(df_journal, use_container_width=True)
-        else:
-            st.info("Aucune alerte enregistrée.")
-    else:
-        st.warning("Active l'option 'Journal de suivi reel (CSV)' dans le menu de gauche.")
-
-
+st.subheader("📒 Suivi Réel des Alertes IA")
+if opt_journal:
+if st.button("🔄 Actualiser les résultats"):
+df_journal = mettre_a_jour_journal(api_fmp)
+elif os.path.exists(JOURNAL_FILE):
+df_journal = pd.read_csv(JOURNAL_FILE)
+else:
+df_journal = pd.DataFrame()
+if not df_journal.empty:
+clos = df_journal[df_journal["Statut"] != "EN COURS"]
+taux_reussite = (clos["Statut"] == "GAGNE (TP)").mean() if len(clos) > 0 else 0
+j1, j2, j3 = st.columns(3)
+j1.metric("Total Alertes", len(df_journal))
+j2.metric("Trades Clotures", len(clos))
+j3.metric("Win Rate Reel", f"{taux_reussite:.1%}")
+st.dataframe(df_journal, use_container_width=True)
+else:
+st.info("Aucune alerte enregistrée.")
+else:
+st.warning("Active l'option 'Journal de suivi reel (CSV)' dans le menu de gauche.")
