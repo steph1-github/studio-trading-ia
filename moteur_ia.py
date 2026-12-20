@@ -1,4 +1,5 @@
 import os
+import json
 import requests
 import pandas as pd
 import numpy as np
@@ -9,6 +10,7 @@ from xgboost import XGBClassifier
 
 CACHE_DIR = "cache_donnees"
 JOURNAL_FILE = "historique_alertes.csv"
+TOP3_FILE = "top3_reglages.json"
 os.makedirs(CACHE_DIR, exist_ok=True)
 
 def date_paris():
@@ -16,12 +18,8 @@ def date_paris():
 
 def charger_avec_cache(symbol, api_fmp="", intervalle="1d"):
     config_tf = {
-        "15m": ("60d", "15m"),
-        "1h": ("730d", "1h"),
-        "4h": ("730d", "1h"),
-        "1d": ("5y", "1d"),
-        "1wk": ("5y", "1wk"),
-        "1mo": ("10y", "1mo"),
+        "15m": ("60d", "15m"), "1h": ("730d", "1h"), "4h": ("730d", "1h"),
+        "1d": ("5y", "1d"), "1wk": ("5y", "1wk"), "1mo": ("10y", "1mo"),
     }
     range_yf, interv_yf = config_tf.get(intervalle, ("5y", "1d"))
     fichier_cache = os.path.join(CACHE_DIR, f"{symbol.replace('^', 'IND_')}_{intervalle}.parquet")
@@ -44,8 +42,7 @@ def charger_avec_cache(symbol, api_fmp="", intervalle="1d"):
         fmt_date = "%Y-%m-%d %H:%M" if intervalle in ["15m", "1h", "4h"] else "%Y-%m-%d"
 
         df = pd.DataFrame({
-            "dt": dt_paris,
-            "time": dt_paris.strftime(fmt_date),
+            "dt": dt_paris, "time": dt_paris.strftime(fmt_date),
             "open": quote["open"], "high": quote["high"],
             "low": quote["low"], "close": quote["close"], "volume": quote["volume"]
         }).dropna(subset=["close"])
@@ -63,7 +60,6 @@ def charger_avec_cache(symbol, api_fmp="", intervalle="1d"):
     except Exception:
         return None
     return None
-
 def recuperer_avis_brokers(symbol, api_fmp=""):
     try:
         import yfinance as yf
@@ -72,8 +68,7 @@ def recuperer_avis_brokers(symbol, api_fmp=""):
         if cible_moy:
             reco = str(info.get("recommendationKey", "N/A")).replace("_", " ").upper()
             return {
-                "reco": reco,
-                "cible_moy": float(cible_moy),
+                "reco": reco, "cible_moy": float(cible_moy),
                 "cible_haute": float(info.get("targetHighPrice")) if info.get("targetHighPrice") else None,
                 "cible_basse": float(info.get("targetLowPrice")) if info.get("targetLowPrice") else None,
                 "nb": int(info.get("numberOfAnalystOpinions", 0)),
@@ -94,6 +89,37 @@ def calculer_regression_canaux(df, periode=100):
         "up1": droite + 1.0 * ecart_type, "up2": droite + 2.0 * ecart_type,
         "dn1": droite - 1.0 * ecart_type, "dn2": droite - 2.0 * ecart_type,
     }
+
+def charger_top3(cle_actif):
+    if os.path.exists(TOP3_FILE):
+        try:
+            with open(TOP3_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            return data.get(cle_actif, [])
+        except Exception:
+            return []
+    return []
+
+def sauvegarder_top3(cle_actif, nouveaux_candidats):
+    data = {}
+    if os.path.exists(TOP3_FILE):
+        try:
+            with open(TOP3_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except Exception:
+            data = {}
+    existants = data.get(cle_actif, [])
+    tous = existants + nouveaux_candidats
+    uniques = {}
+    for item in tous:
+        sig = f"{item['horizon']}_{item['seuil']}_{item['mult_atr']}_{item['mult_sl']}_{item['mult_tp']}"
+        if sig not in uniques or item["score"] > uniques[sig]["score"]:
+            uniques[sig] = item
+    tries = sorted(uniques.values(), key=lambda x: x["score"], reverse=True)[:3]
+    data[cle_actif] = tries
+    with open(TOP3_FILE, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+    return tries
 def calculer_ml_rsi_zeiierman(df, rsi_base=14, memory_depth=500, k_neighbors=8, st_mult_base=1.5, atr_factor=0.5):
     def scale01(s, length=100):
         lo = s.rolling(length, min_periods=10).min()
@@ -117,7 +143,6 @@ def calculer_ml_rsi_zeiierman(df, rsi_base=14, memory_depth=500, k_neighbors=8, 
     f_reg = scale01(ta.ema(r_osc, length=20) - 50.0, 100)
 
     X = np.column_stack([f_val, f_slp, f_acc, f_mid, f_pct, f_chn, f_spr, f_reg])
-
     horizon = 4
     move_fwd = close - close.shift(horizon)
     band_fwd = atr_factor * atr_val.shift(horizon)
@@ -129,75 +154,53 @@ def calculer_ml_rsi_zeiierman(df, rsi_base=14, memory_depth=500, k_neighbors=8, 
                np.where(move_fwd < 0, -1, 0))))))
 
     n = len(df)
-    ml_rsi = r_osc.values.copy()
-    ml_conf = np.zeros(n)
-    ml_bias = np.zeros(n, dtype=int)
-    w_auto = np.ones(8)
+    ml_rsi, ml_conf, ml_bias, w_auto = r_osc.values.copy(), np.zeros(n), np.zeros(n, dtype=int), np.ones(8)
 
     for i in range(60, n):
-        start_idx = max(0, i - memory_depth)
-        end_idx = i - horizon
+        start_idx, end_idx = max(0, i - memory_depth), i - horizon
         if end_idx <= start_idx + 20:
             continue
         idx_bank = np.arange(start_idx, end_idx, 4)
-        X_bank = X[idx_bank]
-        y_bank = outcomes[idx_bank]
-
-        bull_mask = y_bank > 0
-        bear_mask = y_bank < 0
+        X_bank, y_bank = X[idx_bank], outcomes[idx_bank]
+        bull_mask, bear_mask = y_bank > 0, y_bank < 0
         if bull_mask.sum() > 2 and bear_mask.sum() > 2:
             mB, mBe = X_bank[bull_mask].mean(axis=0), X_bank[bear_mask].mean(axis=0)
             vB, vBe = X_bank[bull_mask].var(axis=0), X_bank[bear_mask].var(axis=0)
             fish = ((mB - mBe) ** 2) / (vB + vBe + 1e-6)
-            max_f = fish.max()
-            if max_f > 0:
-                w_auto = np.maximum(0.5, (fish / max_f) * 10.0)
+            if fish.max() > 0:
+                w_auto = np.maximum(0.5, (fish / fish.max()) * 10.0)
 
         gaps = np.sum(w_auto * np.log1p(np.abs(X_bank - X[i])), axis=1)
         k_eff = min(k_neighbors, len(gaps))
         nn_idx = np.argpartition(gaps, k_eff - 1)[:k_eff]
-        nn_gaps = gaps[nn_idx]
-        nn_cls = y_bank[nn_idx]
-
+        nn_gaps, nn_cls = gaps[nn_idx], y_bank[nn_idx]
         weights_vote = 1.0 / (1.0 + nn_gaps)
         tot_w = weights_vote.sum()
         if tot_w > 0:
             score = np.sum(nn_cls * weights_vote) / (3.0 * tot_w)
             ml_bias[i] = 1 if score > 0.05 else (-1 if score < -0.05 else 0)
-            agree = np.mean(np.sign(nn_cls) == ml_bias[i]) if ml_bias[i] != 0 else 0.0
-            ml_conf[i] = agree * 100.0
+            ml_conf[i] = (np.mean(np.sign(nn_cls) == ml_bias[i]) * 100.0) if ml_bias[i] != 0 else 0.0
             ml_rsi[i] = np.clip(r_osc.iloc[i] + score * 18.0, 0.0, 100.0)
 
     df["ML_RSI"] = pd.Series(ml_rsi, index=df.index).ewm(span=3).mean()
     df["ML_RSI_SIG"] = df["ML_RSI"].rolling(14, min_periods=1).mean()
-    df["ML_CONF"] = ml_conf
-    df["ML_BIAS"] = ml_bias
+    df["ML_CONF"], df["ML_BIAS"] = ml_conf, ml_bias
 
-    ema_f = ta.ema(close, length=12)
-    ema_s = ta.ema(close, length=50)
+    ema_f, ema_s = ta.ema(close, length=12), ta.ema(close, length=50)
     chop_now = ((ema_f - ema_s).abs() / atr_val.replace(0, np.nan)) < 0.5
     atr_st = ta.atr(df["high"], df["low"], close, length=10).bfill()
     atr_pct = atr_val.rolling(100, min_periods=10).apply(lambda x: pd.Series(x).rank(pct=True).iloc[-1] * 100, raw=False).fillna(50)
     vol_healthy = (atr_pct >= 20) & (atr_pct <= 85)
-
     hl2 = (df["high"] + df["low"]) / 2.0
     mult_adapt = st_mult_base * (1.25 - 0.5 * (ml_conf / 100.0)) * np.where(chop_now, 1.3, 1.0)
-    upper_basic = hl2 + mult_adapt * atr_st
-    lower_basic = hl2 - mult_adapt * atr_st
+    upper_basic, lower_basic = hl2 + mult_adapt * atr_st, hl2 - mult_adapt * atr_st
 
-    st_dir = np.ones(n, dtype=int)
-    st_line = lower_basic.values.copy()
+    st_dir, st_line = np.ones(n, dtype=int), lower_basic.values.copy()
     for i in range(1, n):
-        if close.iloc[i] > upper_basic.iloc[i - 1]:
-            st_dir[i] = 1
-        elif close.iloc[i] < lower_basic.iloc[i - 1]:
-            st_dir[i] = -1
-        else:
-            st_dir[i] = st_dir[i - 1]
+        st_dir[i] = 1 if close.iloc[i] > upper_basic.iloc[i - 1] else (-1 if close.iloc[i] < lower_basic.iloc[i - 1] else st_dir[i - 1])
         st_line[i] = max(lower_basic.iloc[i], st_line[i - 1]) if st_dir[i] == 1 else min(upper_basic.iloc[i], st_line[i - 1])
 
-    df["ML_ST"] = st_line
-    df["ML_ST_DIR"] = st_dir
+    df["ML_ST"], df["ML_ST_DIR"] = st_line, st_dir
     df["ML_LONG"] = ((df["ML_BIAS"] == 1) & (df["ML_CONF"] >= 50) & (df["ML_ST_DIR"] == 1) & (~chop_now) & vol_healthy).astype(int)
     df["ML_SHORT"] = ((df["ML_BIAS"] == -1) & (df["ML_CONF"] >= 50) & (df["ML_ST_DIR"] == -1) & (~chop_now) & vol_healthy).astype(int)
     return df
@@ -217,40 +220,54 @@ def calculer_triple_barrier(df, horizon, mult_tp=3.0, mult_sl=2.0):
                 break
     return targets
 
+def calculer_cibles_extremums(df, horizon=6, mult_atr=1.5):
+    n = len(df)
+    target_buy, target_sell = np.zeros(n), np.zeros(n)
+    closes, highs, lows, atrs = df["close"].values, df["high"].values, df["low"].values, df["ATR"].values
+    for i in range(5, n - horizon):
+        if np.isnan(atrs[i]) or atrs[i] == 0:
+            continue
+        est_creux_local = lows[i] <= np.min(lows[i - 4:i + 3]) * 1.005
+        max_futur, min_futur = np.max(highs[i + 1:i + horizon + 1]), np.min(lows[i + 1:i + horizon + 1])
+        if est_creux_local and (max_futur - closes[i]) >= mult_atr * atrs[i] and min_futur >= lows[i] - 0.8 * atrs[i]:
+            target_buy[i] = 1
+        est_sommet_local = highs[i] >= np.max(highs[i - 4:i + 3]) * 0.995
+        if est_sommet_local and (closes[i] - min_futur) >= mult_atr * atrs[i] and max_futur <= highs[i] + 0.8 * atrs[i]:
+            target_sell[i] = 1
+    return target_buy, target_sell
+
 def executer_pipeline_ia(df_raw, api_fmp="", horizon=5, seuil=0.62, options=None):
     if options is None:
-        options = {"TRIPLE_BARRIER": True, "FILTRE_CAC40": True, "META_LABELING": False, "MODE_PEA": True, "SQUEEZE_BOLLINGER": True, "CROISEMENT_2_12": True, "SWING_PIVOTS": True, "SENSIBILITE_SWING": 5, "USE_ML_RSI": True}
+        options = {}
+    mult_atr, mult_sl, mult_tp = float(options.get("MULT_ATR", 1.5)), float(options.get("MULT_SL", 2.0)), float(options.get("MULT_TP", 3.0))
     df = df_raw.copy()
-    df["EMA_2"] = ta.ema(df["close"], length=2)
-    df["EMA_12"] = ta.ema(df["close"], length=12)
-    df["EMA_20"] = ta.ema(df["close"], length=20)
-    df["EMA_50"] = ta.ema(df["close"], length=50)
-    df["RSI"] = ta.rsi(df["close"], length=14)
-    df["ATR"] = ta.atr(df["high"], df["low"], df["close"], length=14)
+    df["EMA_2"], df["EMA_12"] = ta.ema(df["close"], length=2), ta.ema(df["close"], length=12)
+    df["EMA_20"], df["EMA_50"] = ta.ema(df["close"], length=20), ta.ema(df["close"], length=50)
+    df["RSI"], df["ATR"] = ta.rsi(df["close"], length=14), ta.atr(df["high"], df["low"], df["close"], length=14)
     df["MM2_SUP_MM12"] = (df["EMA_2"] > df["EMA_12"]).astype(int)
     df["CROISEMENT_HAUSSIER_2_12"] = ((df["EMA_2"] > df["EMA_12"]) & (df["EMA_2"].shift(1) <= df["EMA_12"].shift(1))).astype(int)
     df["CROISEMENT_BAISSIER_2_12"] = ((df["EMA_2"] < df["EMA_12"]) & (df["EMA_2"].shift(1) >= df["EMA_12"].shift(1))).astype(int)
     macd = ta.macd(df["close"])
     df["MACD_HIST"] = macd.iloc[:, 1] if macd is not None else 0.0
     df["DIST_EMA20"] = (df["close"] - df["EMA_20"]) / df["EMA_20"].replace(0, np.nan)
+    df["DIST_EMA50"] = (df["close"] - df["EMA_50"]) / df["EMA_50"].replace(0, np.nan)
     df["ECART_2_12"] = (df["EMA_2"] - df["EMA_12"]) / df["EMA_12"].replace(0, np.nan)
     df["MOMENTUM"] = df["close"].pct_change(5)
-    vol_mean = df["volume"].rolling(20).mean().replace(0, np.nan)
-    df["VOL_RATIO"] = (df["volume"] / vol_mean).fillna(1.0)
+    df["VOL_RATIO"] = (df["volume"] / df["volume"].rolling(20).mean().replace(0, np.nan)).fillna(1.0)
+    reg_mean, reg_std = df["close"].rolling(50, min_periods=10).mean(), df["close"].rolling(50, min_periods=10).std().replace(0, np.nan)
+    df["REG_ZSCORE"] = ((df["close"] - reg_mean) / reg_std).fillna(0.0)
 
-    if options.get("USE_ML_RSI", True):
-        df = calculer_ml_rsi_zeiierman(df, rsi_base=int(options.get("ML_RSI_LEN", 14)), memory_depth=int(options.get("ML_MEM", 500)), k_neighbors=int(options.get("ML_K", 8)))
-
+    df = calculer_ml_rsi_zeiierman(df, rsi_base=int(options.get("ML_RSI_LEN", 14)), memory_depth=int(options.get("ML_MEM", 500)), k_neighbors=int(options.get("ML_K", 8)))
+    df["DIST_ML_ST"] = (df["close"] - df["ML_ST"]) / df["close"].replace(0, np.nan)
     sens = int(options.get("SENSIBILITE_SWING", 5))
-    fenetre = max(5, 32 - (sens * 2))
-    rsi_bas, rsi_haut = 30 + (sens * 2), 72 - (sens * 2)
+    fenetre, rsi_bas, rsi_haut = max(5, 32 - (sens * 2)), 30 + (sens * 2), 72 - (sens * 2)
     min_f, max_f = df["low"].rolling(fenetre).min(), df["high"].rolling(fenetre).max()
     creux_recent = (df["low"].rolling(4).min() <= min_f * 1.015) & (df["RSI"].rolling(4).min() < rsi_bas)
     sommet_recent = (df["high"].rolling(4).max() >= max_f * 0.985) & (df["RSI"].rolling(4).max() > rsi_haut)
     df["SWING_BUY"] = (creux_recent & (df["CROISEMENT_HAUSSIER_2_12"] == 1)).astype(int)
     df["SWING_SELL"] = (sommet_recent & (df["CROISEMENT_BAISSIER_2_12"] == 1)).astype(int)
 
-    features = ["RSI", "MACD_HIST", "DIST_EMA20", "ECART_2_12", "MOMENTUM", "VOL_RATIO"]
+    features = ["RSI", "MACD_HIST", "DIST_EMA20", "DIST_EMA50", "ECART_2_12", "MOMENTUM", "VOL_RATIO", "REG_ZSCORE", "ML_RSI", "ML_CONF", "ML_BIAS", "DIST_ML_ST", "SWING_BUY", "SWING_SELL"]
     bb = ta.bbands(df["close"], length=20, std=2.0)
     if bb is not None and bb.shape[1] >= 4:
         df["BB_WIDTH"] = bb.iloc[:, 3].fillna(0)
@@ -259,6 +276,7 @@ def executer_pipeline_ia(df_raw, api_fmp="", horizon=5, seuil=0.62, options=None
         df["BB_WIDTH"], df["EN_SQUEEZE"] = 0.0, 0
     if options.get("SQUEEZE_BOLLINGER"):
         features.append("BB_WIDTH")
+
     cac_haussier = True
     if options.get("FILTRE_CAC40"):
         df_cac = charger_avec_cache("^FCHI", api_fmp)
@@ -267,81 +285,173 @@ def executer_pipeline_ia(df_raw, api_fmp="", horizon=5, seuil=0.62, options=None
             df_cac["CAC_MOM"] = df_cac["close"].pct_change(5).fillna(0)
             df_cac["CAC_REGIME"] = (df_cac["close"] > df_cac["CAC_MM200"]).astype(int)
             df = pd.merge(df, df_cac[["time", "CAC_MOM", "CAC_REGIME"]], on="time", how="left")
-            df["CAC_MOM"] = df["CAC_MOM"].ffill().fillna(0)
-            df["CAC_REGIME"] = df["CAC_REGIME"].ffill().fillna(1)
+            df["CAC_MOM"], df["CAC_REGIME"] = df["CAC_MOM"].ffill().fillna(0), df["CAC_REGIME"].ffill().fillna(1)
             df["FORCE_REL_CAC"] = df["MOMENTUM"] - df["CAC_MOM"]
             features.append("FORCE_REL_CAC")
             cac_haussier = bool(df["CAC_REGIME"].iloc[-1] == 1)
-    if options.get("TRIPLE_BARRIER"):
-        df["target"] = calculer_triple_barrier(df, horizon)
+
+    mode_extremums = options.get("MODE_EXTREMUMS", True)
+    if mode_extremums:
+        t_buy, t_sell = calculer_cibles_extremums(df, horizon=max(4, horizon), mult_atr=mult_atr)
+        df["target"], df["target_sell"] = t_buy, t_sell
+        df.iloc[-horizon:, df.columns.get_loc("target")] = np.nan
+        df.iloc[-horizon:, df.columns.get_loc("target_sell")] = np.nan
+    elif options.get("TRIPLE_BARRIER"):
+        df["target"] = calculer_triple_barrier(df, horizon, mult_tp=mult_tp, mult_sl=mult_sl)
+        df["target_sell"] = 0.0
         df.iloc[-horizon:, df.columns.get_loc("target")] = np.nan
     else:
         df["futur_ret"] = df["close"].shift(-horizon) / df["close"] - 1
         df["target"] = np.where(df["futur_ret"].isna(), np.nan, (df["futur_ret"] > 0.005).astype(int))
+        df["target_sell"] = 0.0
+
     df["signal_primaire"] = ((df["close"] > df["EMA_20"]) & (df["RSI"] < 70)).astype(int) if options.get("META_LABELING") else 1
     if options.get("META_LABELING"):
         features.append("signal_primaire")
     df_clean = df.dropna(subset=features + ["target"]).copy()
     if len(df_clean) < 80 or df_clean["target"].nunique() < 2:
-        df["proba_ia"], df["signal"], df["position_simulee"] = np.nan, 0, 0
+        df["proba_ia"], df["proba_vente"], df["signal"], df["position_simulee"] = np.nan, np.nan, 0, 0
         return df, 0.0, cac_haussier
+
     n = len(df_clean)
     start_train = int(n * 0.5)
     step = max(15, int((n - start_train) / 4))
-    probas_wf = pd.Series(index=df_clean.index, dtype=float)
+    probas_wf, probas_sell_wf = pd.Series(index=df_clean.index, dtype=float), pd.Series(index=df_clean.index, dtype=float)
+
     for i in range(start_train, n, step):
         train_s, test_s = df_clean.iloc[:i], df_clean.iloc[i:min(i + step, n)]
         if len(test_s) == 0 or train_s["target"].nunique() < 2:
             continue
-        m = XGBClassifier(n_estimators=100, max_depth=3, learning_rate=0.05, random_state=42, eval_metric="logloss")
+        poids_pos = max(1.0, (train_s["target"] == 0).sum() / max(1, (train_s["target"] == 1).sum()))
+        m = XGBClassifier(n_estimators=120, max_depth=3, learning_rate=0.05, scale_pos_weight=poids_pos, random_state=42, eval_metric="logloss")
         m.fit(train_s[features], train_s["target"])
         probas_wf.loc[test_s.index] = m.predict_proba(test_s[features])[:, 1]
-    model_final = XGBClassifier(n_estimators=100, max_depth=3, learning_rate=0.05, random_state=42, eval_metric="logloss")
+        if mode_extremums and train_s["target_sell"].nunique() >= 2:
+            poids_sell = max(1.0, (train_s["target_sell"] == 0).sum() / max(1, (train_s["target_sell"] == 1).sum()))
+            m_s = XGBClassifier(n_estimators=120, max_depth=3, learning_rate=0.05, scale_pos_weight=poids_sell, random_state=42, eval_metric="logloss")
+            m_s.fit(train_s[features], train_s["target_sell"])
+            probas_sell_wf.loc[test_s.index] = m_s.predict_proba(test_s[features])[:, 1]
+
+    poids_final = max(1.0, (df_clean["target"] == 0).sum() / max(1, (df_clean["target"] == 1).sum()))
+    model_final = XGBClassifier(n_estimators=120, max_depth=3, learning_rate=0.05, scale_pos_weight=poids_final, random_state=42, eval_metric="logloss")
     model_final.fit(df_clean[features], df_clean["target"])
     derniere = df.dropna(subset=features).iloc[[-1]]
     proba_actuelle = float(model_final.predict_proba(derniere[features])[0, 1])
-    df["proba_ia"], df["signal"], df["position_simulee"] = probas_wf, 0, 0
+
+    proba_vente_act = 0.0
+    if mode_extremums and df_clean["target_sell"].nunique() >= 2:
+        poids_s_fin = max(1.0, (df_clean["target_sell"] == 0).sum() / max(1, (df_clean["target_sell"] == 1).sum()))
+        model_sell = XGBClassifier(n_estimators=120, max_depth=3, learning_rate=0.05, scale_pos_weight=poids_s_fin, random_state=42, eval_metric="logloss")
+        model_sell.fit(df_clean[features], df_clean["target_sell"])
+        proba_vente_act = float(model_sell.predict_proba(derniere[features])[0, 1])
+
+    df["proba_ia"], df["proba_vente"] = probas_wf, probas_sell_wf.fillna(0.0)
+    df.at[df.index[-1], "proba_vente"] = proba_vente_act
+    df["signal"], df["position_simulee"] = 0, 0
     use_2_12 = options.get("CROISEMENT_2_12", True)
+
     if options.get("MODE_PEA", True):
         en_position, jours_en_pos, prix_stop, prix_tp = False, 0, 0.0, 0.0
         for idx in df.index:
             if pd.isna(df.at[idx, "proba_ia"]):
                 continue
-            p_ia, cours, bas, haut, atr = df.at[idx, "proba_ia"], df.at[idx, "close"], df.at[idx, "low"], df.at[idx, "high"], df.at[idx, "ATR"]
-            cac_ok = (df.at[idx, "CAC_REGIME"] == 1) if (options.get("FILTRE_CAC40") and "CAC_REGIME" in df.columns) else True
+            p_ia, p_v = df.at[idx, "proba_ia"], df.at[idx, "proba_vente"]
+            cours, bas, haut, atr = df.at[idx, "close"], df.at[idx, "low"], df.at[idx, "high"], df.at[idx, "ATR"]
+            cac_ok = (df.at[idx, "CAC_REGIME"] == 1) if (options.get("FILTRE_CAC40") and "CAC_REGIME" in df.columns and not mode_extremums) else True
             sig_prim = df.at[idx, "signal_primaire"] == 1
             mm2_ok_achat = (df.at[idx, "MM2_SUP_MM12"] == 1) if use_2_12 else True
             mm2_croise_baisse = (df.at[idx, "CROISEMENT_BAISSIER_2_12"] == 1) if use_2_12 else False
             if not en_position:
                 if p_ia >= seuil and sig_prim and cac_ok and mm2_ok_achat:
                     en_position, jours_en_pos = True, 0
-                    prix_stop, prix_tp = cours - 2.0 * atr, cours + 3.0 * atr
+                    prix_stop, prix_tp = cours - mult_sl * atr, cours + mult_tp * atr
                     df.at[idx, "signal"], df.at[idx, "position_simulee"] = 1, 1
             else:
                 jours_en_pos += 1
                 df.at[idx, "position_simulee"] = 1
                 en_squeeze = (df.at[idx, "EN_SQUEEZE"] == 1) if options.get("SQUEEZE_BOLLINGER") else False
-                if mm2_croise_baisse or bas <= prix_stop or haut >= prix_tp or (jours_en_pos >= horizon and not en_squeeze):
+                sortie_ia_haut = mode_extremums and (p_v >= seuil)
+                if sortie_ia_haut or mm2_croise_baisse or bas <= prix_stop or haut >= prix_tp or (jours_en_pos >= horizon * 2 and not en_squeeze):
                     en_position = False
                     df.at[idx, "signal"], df.at[idx, "position_simulee"] = -1, 0
     else:
         cond_achat = (df["proba_ia"] >= seuil) & (df["signal_primaire"] == 1)
-        cond_vente = df["proba_ia"] <= (1 - seuil)
+        cond_vente = (df["proba_vente"] >= seuil) if mode_extremums else (df["proba_ia"] <= (1 - seuil))
         if use_2_12:
             cond_achat = cond_achat & (df["MM2_SUP_MM12"] == 1)
             cond_vente = cond_vente & (df["MM2_SUP_MM12"] == 0)
-        if options.get("FILTRE_CAC40") and "CAC_REGIME" in df.columns:
-            cond_achat = cond_achat & (df["CAC_REGIME"] == 1)
-        if options.get("SQUEEZE_BOLLINGER"):
-            cond_vente = cond_vente & (df["EN_SQUEEZE"] == 0)
         df.loc[cond_achat, "signal"] = 1
         df.loc[cond_vente, "signal"] = -1
         df["position_simulee"] = df["signal"].replace(0, np.nan).ffill().fillna(0)
-    if options.get("FILTRE_CAC40") and not cac_haussier:
+
+    if options.get("FILTRE_CAC40") and not cac_haussier and not mode_extremums:
         proba_actuelle = min(proba_actuelle, 0.49)
     if use_2_12 and df["MM2_SUP_MM12"].iloc[-1] == 0:
         proba_actuelle = min(proba_actuelle, 0.49)
     return df, proba_actuelle, cac_haussier
+def auto_optimiser_ia(df_raw, cle_actif, api_fmp="", options=None, max_essais=10, frais_pct=0.004):
+    if options is None:
+        options = {}
+    top3_precedent = charger_top3(cle_actif)
+    historique_essais = []
+    candidats_valides = []
+
+    grilles = [
+        {"horizon": 4, "seuil": 0.58, "mult_atr": 1.2, "mult_sl": 1.5, "mult_tp": 2.5},
+        {"horizon": 5, "seuil": 0.60, "mult_atr": 1.5, "mult_sl": 2.0, "mult_tp": 3.0},
+        {"horizon": 6, "seuil": 0.62, "mult_atr": 1.8, "mult_sl": 2.0, "mult_tp": 3.5},
+        {"horizon": 5, "seuil": 0.65, "mult_atr": 1.4, "mult_sl": 1.5, "mult_tp": 3.0},
+        {"horizon": 7, "seuil": 0.60, "mult_atr": 2.0, "mult_sl": 2.5, "mult_tp": 4.0},
+        {"horizon": 4, "seuil": 0.64, "mult_atr": 1.3, "mult_sl": 1.8, "mult_tp": 2.8},
+        {"horizon": 8, "seuil": 0.58, "mult_atr": 2.2, "mult_sl": 2.0, "mult_tp": 4.5},
+        {"horizon": 6, "seuil": 0.66, "mult_atr": 1.6, "mult_sl": 2.2, "mult_tp": 3.5},
+        {"horizon": 3, "seuil": 0.62, "mult_atr": 1.1, "mult_sl": 1.5, "mult_tp": 2.2},
+        {"horizon": 9, "seuil": 0.61, "mult_atr": 2.0, "mult_sl": 2.5, "mult_tp": 4.5},
+    ]
+    if top3_precedent:
+        best_old = top3_precedent[0]
+        grilles.insert(0, {"horizon": best_old["horizon"], "seuil": min(0.80, round(best_old["seuil"] + 0.02, 2)), "mult_atr": best_old["mult_atr"], "mult_sl": best_old["mult_sl"], "mult_tp": round(best_old["mult_tp"] + 0.5, 1)})
+        grilles.insert(1, {"horizon": max(2, best_old["horizon"] - 1), "seuil": best_old["seuil"], "mult_atr": round(best_old["mult_atr"] + 0.2, 1), "mult_sl": best_old["mult_sl"], "mult_tp": best_old["mult_tp"]})
+
+    for idx, cfg in enumerate(grilles[:max_essais]):
+        opt_test = options.copy()
+        opt_test.update({"MODE_EXTREMUMS": True, "MULT_ATR": cfg["mult_atr"], "MULT_SL": cfg["mult_sl"], "MULT_TP": cfg["mult_tp"]})
+        df_t, proba_t, cac_t = executer_pipeline_ia(df_raw, api_fmp, horizon=cfg["horizon"], seuil=cfg["seuil"], options=opt_test)
+
+        wf = df_t.dropna(subset=["proba_ia"]).copy()
+        wf["ret_marche"] = wf["close"].pct_change().fillna(0)
+        wf["pos"] = wf["position_simulee"].shift(1).fillna(0)
+        wf["ret_net"] = (wf["pos"] * wf["ret_marche"]) - (wf["pos"].diff().abs().fillna(0) * (frais_pct / 2))
+
+        perf = float((1 + wf["ret_net"]).prod() - 1)
+        trades = wf[wf["pos"] != 0]
+        nb_trades = int((wf["signal"] == 1).sum())
+        win_rate = float((trades["ret_net"] > 0).mean()) if len(trades) > 0 else 0.0
+        score = (perf * 100.0) + (win_rate * 50.0) if nb_trades >= 2 else -50.0
+
+        est_fige = (win_rate > 0.55) and (perf > 0) and (nb_trades >= 2)
+        statut = "🔒 FIGE (>55%)" if est_fige else ("Trop peu de trades" if nb_trades < 2 else "Rejete (<=55%)")
+
+        historique_essais.append({
+            "Cycle": idx + 1, "Horizon": cfg["horizon"], "Seuil (%)": int(cfg["seuil"] * 100),
+            "ATR Cible": cfg["mult_atr"], "SL/TP": f"{cfg['mult_sl']}/{cfg['mult_tp']}",
+            "Trades": nb_trades, "Win Rate": f"{win_rate:.1%}", "Rendement": f"{perf:+.2%}", "Statut": statut
+        })
+
+        if est_fige or score > 0:
+            candidats_valides.append({
+                "label": f"WR {win_rate:.1%} | Perf {perf:+.1%} (H:{cfg['horizon']}j, S:{int(cfg['seuil']*100)}%)",
+                "horizon": cfg["horizon"], "seuil": cfg["seuil"], "mult_atr": cfg["mult_atr"],
+                "mult_sl": cfg["mult_sl"], "mult_tp": cfg["mult_tp"],
+                "win_rate": round(win_rate * 100, 1), "perf": round(perf * 100, 2), "score": round(score, 2)
+            })
+
+    top3_final = sauvegarder_top3(cle_actif, candidats_valides)
+    meilleur = top3_final[0] if top3_final else {"horizon": 5, "seuil": 0.62, "mult_atr": 1.5, "mult_sl": 2.0, "mult_tp": 3.0}
+    opt_best = options.copy()
+    opt_best.update({"MODE_EXTREMUMS": True, "MULT_ATR": meilleur["mult_atr"], "MULT_SL": meilleur["mult_sl"], "MULT_TP": meilleur["mult_tp"]})
+    df_best, proba_best, cac_best = executer_pipeline_ia(df_raw, api_fmp, horizon=meilleur["horizon"], seuil=meilleur["seuil"], options=opt_best)
+    return df_best, proba_best, cac_best, top3_final, pd.DataFrame(historique_essais)
 
 def mettre_a_jour_journal(api_fmp="", nouvelles_alertes=None):
     cols = ["Date", "Ticker", "Prix_Entree", "SL", "TP", "Proba_IA", "Statut", "Rendement_Pct"]
