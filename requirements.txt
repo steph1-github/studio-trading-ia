@@ -4,5 +4,6 @@ requests
 pandas
 pandas-ta
 xgboost
+scikit-learn
 google-genai
 pyarrow
