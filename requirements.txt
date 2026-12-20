@@ -1,5 +1,5 @@
 streamlit
-streamlit-lightweight-charts
+plotly
 requests
 pandas
 pandas-ta
