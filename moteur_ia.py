@@ -59,7 +59,7 @@ def calculer_triple_barrier(df, horizon, mult_tp=3.0, mult_sl=2.0):
     return targets
 def executer_pipeline_ia(df_raw, api_fmp="", horizon=5, seuil=0.62, options=None):
     if options is None:
-        options = {"TRIPLE_BARRIER": True, "FILTRE_CAC40": True, "META_LABELING": False, "MODE_PEA": True, "SQUEEZE_BOLLINGER": True, "CROISEMENT_2_12": True, "SWING_PIVOTS": True}
+        options = {"TRIPLE_BARRIER": True, "FILTRE_CAC40": True, "META_LABELING": False, "MODE_PEA": True, "SQUEEZE_BOLLINGER": True, "CROISEMENT_2_12": True, "SWING_PIVOTS": True, "SENSIBILITE_SWING": 5}
     df = df_raw.copy()
     df["EMA_2"] = ta.ema(df["close"], length=2)
     df["EMA_12"] = ta.ema(df["close"], length=12)
@@ -77,11 +77,19 @@ def executer_pipeline_ia(df_raw, api_fmp="", horizon=5, seuil=0.62, options=None
     df["MOMENTUM"] = df["close"].pct_change(5)
     vol_mean = df["volume"].rolling(20).mean().replace(0, np.nan)
     df["VOL_RATIO"] = (df["volume"] / vol_mean).fillna(1.0)
-    min_15, max_15 = df["low"].rolling(15).min(), df["high"].rolling(15).max()
-    creux_recent = (df["low"].rolling(4).min() <= min_15 * 1.01) & (df["RSI"].rolling(4).min() < 42)
-    sommet_recent = (df["high"].rolling(4).max() >= max_15 * 0.99) & (df["RSI"].rolling(4).max() > 62)
+
+    # Réglage dynamique de la sensibilité (1 = très sélectif / grands cycles, 10 = très réactif / petits swings)
+    sens = int(options.get("SENSIBILITE_SWING", 5))
+    fenetre = max(5, 32 - (sens * 2))      # De 30j (sens=1) à 12j (sens=10)
+    rsi_bas = 30 + (sens * 2)              # De 32 (sens=1) à 50 (sens=10)
+    rsi_haut = 72 - (sens * 2)             # De 70 (sens=1) à 52 (sens=10)
+
+    min_f, max_f = df["low"].rolling(fenetre).min(), df["high"].rolling(fenetre).max()
+    creux_recent = (df["low"].rolling(4).min() <= min_f * 1.015) & (df["RSI"].rolling(4).min() < rsi_bas)
+    sommet_recent = (df["high"].rolling(4).max() >= max_f * 0.985) & (df["RSI"].rolling(4).max() > rsi_haut)
     df["SWING_BUY"] = (creux_recent & (df["CROISEMENT_HAUSSIER_2_12"] == 1)).astype(int)
     df["SWING_SELL"] = (sommet_recent & (df["CROISEMENT_BAISSIER_2_12"] == 1)).astype(int)
+
     features = ["RSI", "MACD_HIST", "DIST_EMA20", "ECART_2_12", "MOMENTUM", "VOL_RATIO"]
     bb = ta.bbands(df["close"], length=20, std=2.0)
     if bb is not None and bb.shape[1] >= 4:
@@ -174,6 +182,7 @@ def executer_pipeline_ia(df_raw, api_fmp="", horizon=5, seuil=0.62, options=None
     if use_2_12 and df["MM2_SUP_MM12"].iloc[-1] == 0:
         proba_actuelle = min(proba_actuelle, 0.49)
     return df, proba_actuelle, cac_haussier
+
 def mettre_a_jour_journal(api_fmp="", nouvelles_alertes=None):
     cols = ["Date", "Ticker", "Prix_Entree", "SL", "TP", "Proba_IA", "Statut", "Rendement_Pct"]
     df_j = pd.read_csv(JOURNAL_FILE) if os.path.exists(JOURNAL_FILE) else pd.DataFrame(columns=cols)
@@ -196,12 +205,7 @@ def mettre_a_jour_journal(api_fmp="", nouvelles_alertes=None):
         for alerte in nouvelles_alertes:
             deja_present = ((df_j["Date"] == aujourdhui) & (df_j["Ticker"] == alerte["Ticker"])).any()
             if not deja_present:
-                nouvelle_ligne = pd.DataFrame([{
-                    "Date": aujourdhui, "Ticker": alerte["Ticker"],
-                    "Prix_Entree": round(alerte["Prix"], 2), "SL": round(alerte["SL"], 2),
-                    "TP": round(alerte["TP"], 2), "Proba_IA": round(alerte["Proba"] * 100, 1),
-                    "Statut": "EN COURS", "Rendement_Pct": 0.0
-                }])
+                nouvelle_ligne = pd.DataFrame([{"Date": aujourdhui, "Ticker": alerte["Ticker"], "Prix_Entree": round(alerte["Prix"], 2), "SL": round(alerte["SL"], 2), "TP": round(alerte["TP"], 2), "Proba_IA": round(alerte["Proba"] * 100, 1), "Statut": "EN COURS", "Rendement_Pct": 0.0}])
                 df_j = pd.concat([df_j, nouvelle_ligne], ignore_index=True)
     df_j.to_csv(JOURNAL_FILE, index=False)
     return df_j
