@@ -1,0 +1,38 @@
+name: Scanner IA Quotidien Euronext
+
+on:
+  schedule:
+    - cron: '40 16 * * 1-5'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  run-scanner:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Récupération du dépôt
+        uses: actions/checkout@v4
+
+      - name: Installation de Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Installation des bibliothèques
+        run: pip install -r requirements.txt
+
+      - name: Exécution du Scanner IA
+        env:
+          API_FMP: ${{ secrets.API_FMP }}
+          TG_TOKEN: ${{ secrets.TG_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+        run: python scanner_auto.py
+
+      - name: Sauvegarde du cache et du journal CSV
+        run: |
+          git config user.name "Bot Trading IA"
+          git config user.email "bot@https://github.com"
+          git add -A
+          git diff --quiet && git diff --staged --quiet || (git commit -m "MAJ quotidienne cache et journal IA" && git push)
