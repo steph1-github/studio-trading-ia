@@ -11,12 +11,10 @@ CACHE_DIR = "cache_donnees"
 JOURNAL_FILE = "historique_alertes.csv"
 os.makedirs(CACHE_DIR, exist_ok=True)
 
-
 def date_paris():
   return datetime.now(ZoneInfo("Europe/Paris")).strftime("%Y-%m-%d")
 
-
-def charger_avec_cache(symbol, api_fmp):
+def charger_avec_cache(symbol, api_fmp=""):
   fichier_cache = os.path.join(
       CACHE_DIR, f"{symbol.replace('^', 'IND_')}.parquet"
   )
@@ -30,29 +28,41 @@ def charger_avec_cache(symbol, api_fmp):
     ):
       return df_cache
 
-  # URL complète assemblée proprement
-  domaine = "financialmodelingprep" + ".com"
-  url = f"https://{domaine}/api/v3/historical-price-full/{symbol}"
+  # Récupération directe fiable (Actions France .PA, Europe, US et Indices ^FCHI) sans limite de clé API
+  domaine = "query1.finance" + ".yahoo.com"
+  url = f"https://{domaine}/v8/finance/chart/{symbol}"
+  headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
   try:
     resp = requests.get(
-        url, params={"apikey": api_fmp, "timeseries": 500}, timeout=15
+        url,
+        params={"range": "2y", "interval": "1d"},
+        headers=headers,
+        timeout=15,
     ).json()
+    result = resp["chart"]["result"][0]
+    timestamps = result["timestamp"]
+    quote = result["indicators"]["quote"][0]
+
+    df = pd.DataFrame({
+        "time": pd.to_datetime(timestamps, unit="s").strftime("%Y-%m-%d"),
+        "open": quote["open"],
+        "high": quote["high"],
+        "low": quote["low"],
+        "close": quote["close"],
+        "volume": quote["volume"],
+    })
+    df = (
+        df.dropna(subset=["close"])
+        .drop_duplicates(subset=["time"])
+        .reset_index(drop=True)
+    )
+    if len(df) > 0:
+      df.to_parquet(fichier_cache, index=False)
+      return df
   except Exception:
     return None
 
-  if not isinstance(resp, dict) or "historical" not in resp:
-    return None
-
-  df = (
-      pd.DataFrame(resp["historical"])
-      .iloc[::-1]
-      .reset_index(drop=True)
-      .rename(columns={"date": "time"})
-  )
-  df = df[["time", "open", "high", "low", "close", "volume"]]
-  df.to_parquet(fichier_cache, index=False)
-  return df
-
+  return None
 
 def calculer_triple_barrier(df, horizon, mult_tp=3.0, mult_sl=2.0):
   targets = np.zeros(len(df))
@@ -77,9 +87,8 @@ def calculer_triple_barrier(df, horizon, mult_tp=3.0, mult_sl=2.0):
         break
   return targets
 
-
 def executer_pipeline_ia(
-    df_raw, api_fmp, horizon=5, seuil=0.62, options=None
+    df_raw, api_fmp="", horizon=5, seuil=0.62, options=None
 ):
   if options is None:
     options = {
@@ -106,9 +115,10 @@ def executer_pipeline_ia(
 
   features = ["RSI", "MACD_HIST", "DIST_EMA20", "MOMENTUM", "VOL_RATIO"]
 
+  # Filtre & Force Relative sur le vrai indice CAC 40 (^FCHI)
   cac_haussier = True
   if options.get("FILTRE_CAC40"):
-    df_cac = charger_avec_cache("EWQ", api_fmp)
+    df_cac = charger_avec_cache("^FCHI", api_fmp)
     if df_cac is not None and len(df_cac) > 200:
       df_cac["CAC_MM200"] = ta.ema(df_cac["close"], length=200)
       df_cac["CAC_MOM"] = df_cac["close"].pct_change(5).fillna(0)
@@ -196,8 +206,7 @@ def executer_pipeline_ia(
 
   return df, proba_actuelle, cac_haussier
 
-
-def mettre_a_jour_journal(api_fmp, nouvelles_alertes=None):
+def mettre_a_jour_journal(api_fmp="", nouvelles_alertes=None):
   cols = [
       "Date",
       "Ticker",
