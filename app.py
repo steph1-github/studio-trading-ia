@@ -122,6 +122,14 @@ with tab1:
     fig.add_trace(go.Candlestick(x=df["time"], open=df["open"], high=df["high"], low=df["low"], close=df["close"], name="Cours", increasing_line_color="#26a69a", decreasing_line_color="#ef5350"))
     fig.add_trace(go.Scatter(x=df["time"], y=df["EMA_2"], mode="lines", name="EMA 2j", line=dict(color="#00E5FF", width=1.2)))
     fig.add_trace(go.Scatter(x=df["time"], y=df["EMA_12"], mode="lines", name="EMA 12j", line=dict(color="#FFD600", width=1.5)))
+    fig.update_layout(
+        template="plotly_dark", paper_bgcolor="#131722", plot_bgcolor="#131722",
+        font=dict(color="#ffffff", size=12),
+        xaxis_rangeslider_visible=False, height=520, margin=dict(l=10, r=10, t=30, b=60),
+        xaxis=dict(type="date", dtick="M1", tickformat="%b %Y", tickangle=-45, tickfont=dict(color="#ffffff"), showgrid=True, gridcolor="#1f2937"),
+        yaxis=dict(tickfont=dict(color="#ffffff"), showgrid=True, gridcolor="#1f2937"),
+        legend=dict(font=dict(color="#ffffff"))
+    )
 
     if opt_reg:
         reg = calculer_regression_canaux(df, periode_reg)
