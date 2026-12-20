@@ -108,6 +108,16 @@ capital = st.sidebar.number_input("Capital (€)", value=5000, step=500)
 risque_pct = st.sidebar.slider("Risque max / trade (%)", 0.5, 5.0, 1.0, 0.5)
 frais_pct = st.sidebar.number_input("Frais + TTF (%)", value=0.40) / 100.0
 
+st.sidebar.header("5. Sauvegarde Top 3 (JSON)")
+if os.path.exists("top3_reglages.json"):
+    with open("top3_reglages.json", "r", encoding="utf-8") as f_top:
+        st.sidebar.download_button("⬇️ Exporter Top 3 (JSON)", data=f_top.read(), file_name="top3_reglages.json", mime="application/json")
+fichier_import = st.sidebar.file_uploader("⬆️ Importer Top 3 (JSON)", type=["json"])
+if fichier_import is not None:
+    with open("top3_reglages.json", "wb") as f_out:
+        f_out.write(fichier_import.getvalue())
+    st.sidebar.success("✅ Top 3 restauré !")
+
 options_ia = {
     "MODE_EXTREMUMS": opt_extremums, "MULT_ATR": mult_atr, "MULT_SL": mult_sl, "MULT_TP": mult_tp,
     "USE_ML_RSI": opt_ml_rsi, "ML_RSI_LEN": ml_rsi_len, "ML_K": ml_k, "ML_MEM": ml_mem,
@@ -121,8 +131,7 @@ tab1, tab2, tab3 = st.tabs(["📈 Analyse & Mini-WarrenAI", "🔍 Scanner SBF 12
 with tab1:
     col_s1, col_s2, col_s3 = st.columns([2, 1, 2])
     with col_s1:
-        idx_def = SBF_120.index(st.session_state.ticker_actif) if st.session_state.ticker_actif in SBF_120 else 0
-        choix_sbf = st.selectbox("Action SBF 120 :", SBF_120, index=idx_def, format_func=lambda x: f"{x} - {NOMS_SBF120.get(x, x)}")
+        choix_sbf = st.selectbox("Action SBF 120 :", SBF_120, key="ticker_actif", format_func=lambda x: f"{x} - {NOMS_SBF120.get(x, x)}")
     with col_s2:
         ticker_libre = st.text_input("Ou autre ticker :", "")
     with col_s3:
@@ -131,8 +140,6 @@ with tab1:
         intervalle_choisi = tf_labels[choix_tf]
 
     symbole = ticker_libre.strip().upper() if ticker_libre.strip() else choix_sbf
-    if not ticker_libre.strip():
-        st.session_state.ticker_actif = choix_sbf
     cle_actif = f"{symbole}_{intervalle_choisi}"
     nom_complet = NOMS_SBF120.get(symbole, symbole)
     st.subheader(f"📊 {nom_complet} ({symbole}) — {choix_tf}")
@@ -280,7 +287,6 @@ with tab2:
         for i, t in enumerate(tickers_scan):
             df_t = charger_avec_cache(t, api_fmp)
             if df_t is not None and len(df_t) > 100:
-                # Vérifie si un réglage Top 3 existe déjà pour cette action
                 top3_t = charger_top3(f"{t}_1d")
                 opt_t = options_ia.copy()
                 if top3_t:
@@ -321,6 +327,33 @@ with tab2:
             ligne_idx = selection.selection.rows[0]
             ticker_choisi = st.session_state.df_scan_res.iloc[ligne_idx]["Ticker"]
             nom_choisi = st.session_state.df_scan_res.iloc[ligne_idx]["Entreprise"]
-            st.session_state.ticker_actif = ticker_choisi
-            st.session_state.auto_warren = True
+            if st.session_state.ticker_actif != ticker_choisi:
+                st.session_state.ticker_actif = ticker_choisi
+                st.session_state.auto_warren = True
+                top3_clic = charger_top3(f"{ticker_choisi}_1d")
+                if top3_clic:
+                    st.session_state["pending_cfg"] = top3_clic[0]
+                st.rerun()
             st.success(f"✅ {nom_choisi} ({ticker_choisi}) chargé ! Cliquez sur l'onglet '📈 Analyse & Mini-WarrenAI' en haut à gauche.")
+
+with tab3:
+    st.subheader("📒 Suivi Réel des Alertes IA")
+    if opt_journal:
+        if st.button("🔄 Actualiser les résultats"):
+            df_journal = mettre_a_jour_journal(api_fmp)
+        elif os.path.exists(JOURNAL_FILE):
+            df_journal = pd.read_csv(JOURNAL_FILE)
+        else:
+            df_journal = pd.DataFrame()
+        if not df_journal.empty:
+            clos = df_journal[df_journal["Statut"] != "EN COURS"]
+            taux_reussite = (clos["Statut"] == "GAGNE (TP)").mean() if len(clos) > 0 else 0
+            j1, j2, j3 = st.columns(3)
+            j1.metric("Total Alertes", len(df_journal))
+            j2.metric("Trades Clotures", len(clos))
+            j3.metric("Win Rate Reel", f"{taux_reussite:.1%}")
+            st.dataframe(df_journal, use_container_width=True)
+        else:
+            st.info("Aucune alerte enregistrée.")
+    else:
+        st.warning("Active l'option 'Journal de suivi reel (CSV)' dans le menu de gauche.")
